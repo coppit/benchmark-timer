@@ -558,6 +558,9 @@ Benchmarking is an inherently futile activity, fraught with uncertainty
 not dissimilar to that experienced in quantum mechanics. But things are a
 little better if you apply statistics.
 
+Please report bugs and suggestions at
+L<https://github.com/coppit/benchmark-timer/issues>.
+
 =head1 LICENSE
 
 This code is distributed under the GNU General Public License (GPL) Version 2.

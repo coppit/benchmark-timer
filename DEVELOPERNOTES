@@ -5,7 +5,8 @@ git checkout:
 $ git clone https://github.com/coppit/benchmark-timer.git
 
 Check for any open issues and recent test failures:
-- http://rt.cpan.org/Public/Dist/Display.html?Name=Benchmark-Timer
+- https://github.com/coppit/benchmark-timer/issues
+- Older tickets: https://rt.cpan.org/Public/Dist/Display.html?Name=Benchmark-Timer
 - http://www.cpantesters.org/distro/B/Benchmark-Timer.html
 
 Checklist for a release:

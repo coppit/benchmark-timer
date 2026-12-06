@@ -1,5 +1,7 @@
 Version 0.7113:
 - Fix minimum perl version
+- Switch the build from Module::Install to plain ExtUtils::MakeMaker
+- Report bugs on GitHub Issues instead of RT
 
 Version 0.7112:
 - Fix Makefile.PL warning
