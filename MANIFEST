@@ -15,3 +15,8 @@ t/02_skip.t
 t/03_statistical.t
 t/04_reports.t
 t/99_errors.t
+
+# Author tests
+xt/author/critic.t
+xt/author/pod-coverage.t
+xt/author/pod.t

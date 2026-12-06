@@ -30,6 +30,13 @@ WriteMakefile(
   META_MERGE => {
     'meta-spec' => { version => 2 },
     prereqs => {
+      develop => {
+        requires => {
+          'Test::Perl::Critic'  => 0,
+          'Test::Pod'           => '1.41',
+          'Test::Pod::Coverage' => '1.08',
+        },
+      },
       runtime => {
         recommends => {
           # Needed only for the statistical sampling features
