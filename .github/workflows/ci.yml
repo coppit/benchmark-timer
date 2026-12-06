@@ -32,7 +32,7 @@ jobs:
     container:
       image: perldocker/perl-tester:${{ matrix.perl-version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install dependencies
         run: cpanm --notest --with-recommends --installdeps .
       - name: Build and test
@@ -53,7 +53,7 @@ jobs:
           - os: windows-latest
             distribution: strawberry
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: shogo82148/actions-setup-perl@v1
         with:
           perl-version: latest
@@ -73,7 +73,7 @@ jobs:
     container:
       image: perldocker/perl-tester:latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install dependencies
         run: cpanm --notest --with-develop --with-recommends --installdeps .
       - name: Author tests

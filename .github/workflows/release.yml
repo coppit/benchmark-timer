@@ -18,7 +18,7 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install dependencies
         run: cpanm --notest --with-develop --with-recommends --installdeps .
       - name: Configure
@@ -45,7 +45,7 @@ jobs:
         run: |
           make dist
           make disttest
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: '*.tar.gz'
@@ -59,7 +59,7 @@ jobs:
     container:
       image: perldocker/perl-tester:latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist
       - name: Install CPAN::Uploader
@@ -81,8 +81,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: dist
       - name: Create the release from the Changes entry
