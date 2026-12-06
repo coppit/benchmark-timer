@@ -1,12 +1,13 @@
 package Benchmark::Timer;
-require 5.005;
+
+use 5.008001;
 use strict;
+use warnings;
 
 use Carp;
 use Time::HiRes qw( gettimeofday tv_interval );
 
-use vars qw($VERSION);
-$VERSION = sprintf "%d.%02d%02d", q/0.71.13/ =~ /(\d+)/g;
+our $VERSION = '0.7113';
 
 use constant BEFORE     => 0;
 use constant ELAPSED    => 1;
