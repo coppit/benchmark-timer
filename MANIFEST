@@ -1,4 +1,4 @@
-CHANGES
+Changes
 LICENSE
 MANIFEST
 Makefile.PL
@@ -17,6 +17,7 @@ t/04_reports.t
 t/99_errors.t
 
 # Author tests
+xt/author/changes.t
 xt/author/critic.t
 xt/author/pod-coverage.t
 xt/author/pod.t
