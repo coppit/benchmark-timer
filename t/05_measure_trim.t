@@ -187,4 +187,43 @@ foreach my $measure ('wall', 'cpu') {
     is(scalar @warnings, 2, 'report() checks tags with fewer than 10 trials');
 }
 
+# ------------------------------------------------------------------------
+# batch_size
+
+foreach my $bad (undef, '', 0, -1, 1.5, 'x') {
+    eval { Benchmark::Timer->new(batch_size => $bad) };
+    like($@, qr/argument batch_size/,
+      'Bad batch_size ' . (defined $bad ? "'$bad'" : 'undef'));
+}
+
+{
+    no warnings 'redefine';
+    local *Benchmark::Timer::_clock_resolution = sub { 0.01 };
+
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, shift };
+
+    my $t = Benchmark::Timer->new(measure => 'cpu', batch_size => 100);
+    run_samples($t, 'tag', (2, 4) x 5);
+    is($t->result('tag'), 0.03, 'result() is per iteration');
+    is_deeply(scalar $t->data('tag'), [ (0.02, 0.04) x 5 ],
+      'data() is per iteration');
+    like($t->report('tag'),
+      qr/^10 trials of 100 iterations of tag \(30s total\), 30ms\/iteration\n$/,
+      'report() with batch_size');
+    is(scalar @warnings, 0,
+      'Resolution check uses the whole trial, not the time per iteration');
+
+    $t = Benchmark::Timer->new(measure => 'cpu', batch_size => 10);
+    run_samples($t, 'short', (0.05) x 10);
+    like($warnings[0], qr/pass the number of times as batch_size/,
+      'The resolution warning suggests batch_size');
+
+    $t = Benchmark::Timer->new(measure => 'cpu', batch_size => 4);
+    run_samples($t, 'one', 2);
+    like($t->report('one'),
+      qr/^1 trial of 4 iterations of one \(2s total\), 500ms\/iteration\n$/,
+      'report() of one trial with batch_size');
+}
+
 done_testing();

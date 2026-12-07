@@ -22,6 +22,7 @@ use constant STAT       => 9;
 use constant MEASURE    => 10;
 use constant TRIM       => 11;
 use constant CHECKED    => 12;
+use constant BATCH      => 13;
 
 # Check the trials of a tag against the clock's resolution after this many
 use constant RESOLUTION_SAMPLES => 10;
@@ -61,6 +62,7 @@ sub reset {
     $self->[MEASURE] = 'wall';     # what to measure: 'wall' or 'cpu'
     $self->[TRIM] = 0;             # fraction trimmed from each end
     $self->[CHECKED] = {};         # tags checked against the resolution
+    $self->[BATCH] = 1;            # iterations timed by each trial
 
     if(exists $args{skip}) {
         croak 'argument skip must be a non-negative integer'
@@ -89,6 +91,15 @@ sub reset {
                and $args{measure} =~ /^(?:wall|cpu)$/;
         $self->[MEASURE] = $args{measure};
         delete $args{measure};
+    }
+
+    if(exists $args{batch_size}) {
+        croak 'argument batch_size must be a positive integer'
+            unless defined $args{batch_size}
+               and $args{batch_size} =~ /^\d+$/
+               and $args{batch_size} > 0;
+        $self->[BATCH] = $args{batch_size};
+        delete $args{batch_size};
     }
 
     if(exists $args{trim}) {
@@ -196,6 +207,7 @@ sub stop {
     }
 
     my $elapsed = ref $before ? tv_interval($before, $after) : $after - $before;
+    $elapsed /= $self->[BATCH] if $self->[BATCH] > 1;
 
     if($i > 0) {
         push @{$self->[ELAPSED]->{$tag}}, $elapsed;
@@ -309,22 +321,23 @@ sub _report {
     my $n = scalar @times;
     my $total = 0; $total += $_ foreach @times;
 
-    if ($n == 1)
+    my $batch = $self->[BATCH];
+
+    $report .= sprintf '%s of %s (%s total)',
+      $n == 1 ? '1 trial' : "$n trials",
+      $batch > 1 ? "$batch iterations of $tag" : $tag,
+      _timestr($total * $batch);
+
+    if ($n > 1 || $batch > 1)
     {
-      $report .= sprintf "\%d trial of \%s (\%s total)\n",
-        $n, $tag, _timestr($total);
+      $report .= sprintf ', %s/%s', _timestr($self->result($tag)),
+        $batch > 1 ? 'iteration' : 'trial';
+
+      $report .= sprintf ' (%s%% trimmed mean)', $self->[TRIM] * 100
+        if $self->[TRIM] && $n > 1;
     }
-    elsif ($self->[TRIM])
-    {
-      $report .= sprintf "\%d trials of \%s (\%s total), \%s/trial (\%s%% trimmed mean)\n",
-        $n, $tag, _timestr($total), _timestr($self->result($tag)),
-        $self->[TRIM] * 100;
-    }
-    else
-    {
-      $report .= sprintf "\%d trials of \%s (\%s total), \%s/trial\n",
-        $n, $tag, _timestr($total), _timestr($total / $n);
-    }
+
+    $report .= "\n";
 
     if (defined $self->[STAT]->{$tag})
     {
@@ -456,13 +469,15 @@ sub _check_resolution {
     my $resolution = _clock_resolution($self->[MEASURE]);
     return unless $resolution > 0;
 
-    my $ticks = $median / $resolution;
+    # Compare the whole trial, not the time per iteration, with the clock
+    my $ticks = $median * $self->[BATCH] / $resolution;
     # Allow for floating point error in the division
     return if $ticks >= RESOLUTION_TICKS * (1 - 1e-9);
 
     carp sprintf 'Trials of %s take about %.0f ticks of the %s clock '
-      . '(%gs each), so rounding can distort the results. Time several '
-      . 'iterations per trial and divide by their number',
+      . '(%gs each), so rounding can distort the results. Run the code '
+      . 'several times between start() and stop(), and pass the number of '
+      . 'times as batch_size to new()',
       $tag, $ticks, $self->[MEASURE], $resolution;
 }
 
@@ -694,6 +709,17 @@ when it is okay to stop.
 
 If you specify a confidence you must also specify an error.
 
+=item batch_size
+
+The number of times your code runs between each C<start()> and C<stop()>,
+1 by default. Each trial's elapsed time is divided by it, so that
+C<stop()>, C<result()>, C<results()>, C<data()>, C<need_more_samples()> and
+the per-iteration time in C<report()> are all per run of your code.
+
+Use it when your code is too quick to time once: if one run is near the
+clock's resolution, run it 100 or 1000 times per trial and set batch_size to
+match. Benchmark::Timer warns when the trials are too short for the clock.
+
 =item measure
 
 What to measure: C<'wall'> (the default) for elapsed real time, from
@@ -705,9 +731,7 @@ time spent waiting, so it is more stable than wall time on a busy machine.
 But it counts nothing while your code waits for disk or network, and its
 resolution is coarse (often 1/100 of a second), so the trials you time
 should take much longer than that: if the thing you are timing is quick,
-run it many times between C<start()> and C<stop()>, and divide the results
-by that number. (Benchmark::Timer warns if the trials are close to the
-clock's resolution.) A child's CPU time is counted only once
+run it many times per trial and set batch_size. A child's CPU time is counted only once
 the child has been waited for (as C<system> and backticks do). Perl on
 Windows doesn't report the CPU time of child processes.
 
@@ -756,7 +780,10 @@ of C<start()>s does not match the number of C<stop()>s.)
 At the tenth trial of a tag (or in C<report()>, if there were fewer), it
 warns once if the median trial is shorter than 100 ticks of the clock,
 since rounding to the clock's resolution then distorts the results by more
-than about 1%. Time several iterations per trial to avoid that.
+than about 1%. Use the batch_size option to avoid that.
+
+With the batch_size option, it returns the time per iteration: the
+elapsed time divided by batch_size.
 
 =item $t->need_more_samples($tag);
 
