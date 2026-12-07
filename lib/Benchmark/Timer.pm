@@ -7,7 +7,7 @@ use warnings;
 use Carp;
 use Time::HiRes qw( gettimeofday tv_interval );
 
-our $VERSION = '0.7200';
+our $VERSION = '0.7300';
 
 use constant BEFORE     => 0;
 use constant ELAPSED    => 1;
