@@ -21,6 +21,14 @@ use constant ERROR      => 8;
 use constant STAT       => 9;
 use constant MEASURE    => 10;
 use constant TRIM       => 11;
+use constant CHECKED    => 12;
+
+# Check the trials of a tag against the clock's resolution after this many
+use constant RESOLUTION_SAMPLES => 10;
+
+# Warn if the median trial is shorter than this many clock ticks, since
+# rounding to the clock's resolution then distorts it by more than about 1%
+use constant RESOLUTION_TICKS => 100;
 
 # ------------------------------------------------------------------------
 # Constructor
@@ -52,6 +60,7 @@ sub reset {
     delete $self->[STAT];          # stat objects for each tag
     $self->[MEASURE] = 'wall';     # what to measure: 'wall' or 'cpu'
     $self->[TRIM] = 0;             # fraction trimmed from each end
+    $self->[CHECKED] = {};         # tags checked against the resolution
 
     if(exists $args{skip}) {
         croak 'argument skip must be a non-negative integer'
@@ -197,6 +206,8 @@ sub stop {
     $self->[STAT]->{$tag}->add_data($elapsed)
       if defined $self->[STAT]->{$tag};
 
+    $self->_check_resolution($tag) if $i + 1 == RESOLUTION_SAMPLES;
+
     return $elapsed;
 }
 
@@ -290,6 +301,8 @@ sub _report {
       return "Tag $tag is still running or has not completed its skipped runs, skipping\n";
     }
 
+    $self->_check_resolution($tag);
+
     my $report = '';
 
     my @times = @{$self->[ELAPSED]->{$tag}};
@@ -375,8 +388,82 @@ sub data {
 # process and by the child processes it has waited for.
 
 sub _cpu_time {
+    return _cpu_seconds();
+}
+
+# The clock itself, kept apart from _cpu_time() so that the tests can replace
+# _cpu_time() without affecting _clock_resolution().
+
+sub _cpu_seconds {
     my ($user, $system, $child_user, $child_system) = times;
     return $user + $system + $child_user + $child_system;
+}
+
+
+# _clock_resolution($measure) returns the smallest step, in seconds, of the
+# clock used for $measure ('wall' or 'cpu'), found by reading the clock until
+# it changes. The answer is cached, so the clock is read only once per
+# process.
+
+{
+    my %resolution;
+
+    sub _clock_resolution {
+        my $measure = shift;
+
+        return $resolution{$measure} if exists $resolution{$measure};
+
+        # Don't spin forever on a clock that never moves
+        my $deadline = time + 2;
+        my $step = 0;
+
+        if ($measure eq 'cpu') {
+            my $start = _cpu_seconds();
+            my $next;
+            do { $next = _cpu_seconds() }
+              while $next == $start && time < $deadline;
+            $step = $next - $start;
+        } else {
+            my $start = [ gettimeofday ];
+            my $next;
+            do { $next = [ gettimeofday ] }
+              while $next->[0] == $start->[0] && $next->[1] == $start->[1]
+                && time < $deadline;
+            $step = tv_interval($start, $next);
+        }
+
+        return $step unless $step > 0;
+
+        return $resolution{$measure} = $step;
+    }
+}
+
+
+# _check_resolution($tag) warns, once per tag, if the median trial of $tag is
+# only a few ticks of the clock long, since rounding to the clock's
+# resolution then distorts the results.
+
+sub _check_resolution {
+    my $self = shift;
+    my $tag = shift;
+
+    return if $self->[CHECKED]->{$tag};
+    $self->[CHECKED]->{$tag} = 1;
+
+    my @sorted = sort { $a <=> $b } @{$self->[ELAPSED]->{$tag}};
+    my $median = $sorted[$#sorted / 2];
+
+    my $resolution = _clock_resolution($self->[MEASURE]);
+    return unless $resolution > 0;
+
+    my $ticks = $median / $resolution;
+    # Allow for floating point error in the division
+    return if $ticks >= RESOLUTION_TICKS * (1 - 1e-9);
+
+    carp sprintf 'Trials of %s take about %.0f ticks of the %s clock '
+      . '(%gs each), so rounding can distort the results. Time several '
+      . 'iterations per trial and divide by their number',
+      $tag, $ticks, $self->[MEASURE], $resolution;
 }
 
 
@@ -617,7 +704,10 @@ CPU time is not affected by other programs competing for the machine or by
 time spent waiting, so it is more stable than wall time on a busy machine.
 But it counts nothing while your code waits for disk or network, and its
 resolution is coarse (often 1/100 of a second), so the trials you time
-should take much longer than that. A child's CPU time is counted only once
+should take much longer than that: if the thing you are timing is quick,
+run it many times between C<start()> and C<stop()>, and divide the results
+by that number. (Benchmark::Timer warns if the trials are close to the
+clock's resolution.) A child's CPU time is counted only once
 the child has been waited for (as C<system> and backticks do). Perl on
 Windows doesn't report the CPU time of child processes.
 
@@ -626,7 +716,8 @@ Windows doesn't report the CPU time of child processes.
 The fraction of trials, from 0 up to (but not including) 0.5, to drop from
 each end of the sorted timings before averaging. For example, a value of 0.1
 ignores the fastest 10% and the slowest 10% of the trials. The default is 0,
-which keeps every trial.
+which keeps every trial. If you are not sure what to choose, 0.2 is the
+amount most often recommended in the robust statistics literature.
 
 A few slow outliers, such as a trial interrupted by another program, can
 pull the plain mean up and widen its error a lot, so that
@@ -636,6 +727,10 @@ C<report()> give the trimmed mean, and C<need_more_samples()> and
 C<report()> use its error, estimated from the winsorized variance (Tukey and
 McLaughlin) with a t distribution on the remaining trials' degrees of
 freedom. C<data()> still returns every trial.
+
+Trimming needs timings that are well above the clock's resolution. If most
+trials read as 0 and a few as one tick, the plain mean is still about
+right, but trimming drops the ticks and biases the mean low.
 
 =back
 
@@ -657,6 +752,11 @@ Record timing information. If $tag is supplied, it must correspond to one
 given to a previously called C<start()> call. It returns the elapsed time in
 seconds.  C<stop()> croaks if the timer gets out of sync (e.g. the number
 of C<start()>s does not match the number of C<stop()>s.)
+
+At the tenth trial of a tag (or in C<report()>, if there were fewer), it
+warns once if the median trial is shorter than 100 ticks of the clock,
+since rounding to the clock's resolution then distorts the results by more
+than about 1%. Time several iterations per trial to avoid that.
 
 =item $t->need_more_samples($tag);
 

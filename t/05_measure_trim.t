@@ -12,6 +12,10 @@ use Time::HiRes qw( sleep );
 
 my $have_stats = eval { require Statistics::PointEstimation };
 
+# The scripted timings below are often short enough to set off the clock
+# resolution warning, which is tested on its own at the end
+$SIG{__WARN__} = sub { warn @_ unless $_[0] =~ /^Trials of / };
+
 # ------------------------------------------------------------------------
 # Feed a timer a scripted sequence of durations through the CPU clock, so
 # the statistics can be checked exactly.
@@ -144,6 +148,43 @@ SKIP: {
     ok($t->any_need_more_samples, 'One tag still needs samples');
     run_samples($t, 'b', (1.5) x 200);
     ok(!$t->any_need_more_samples('a', 'b'), 'No tag needs samples');
+}
+
+# ------------------------------------------------------------------------
+# Clock resolution
+
+foreach my $measure ('wall', 'cpu') {
+    my $resolution = Benchmark::Timer::_clock_resolution($measure);
+    ok($resolution > 0 && $resolution <= 0.1,
+      "Resolution of the $measure clock ($resolution s) is plausible");
+}
+
+{
+    no warnings 'redefine';
+    local *Benchmark::Timer::_clock_resolution = sub { 0.01 };
+
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, shift };
+
+    my $t = Benchmark::Timer->new(measure => 'cpu');
+    run_samples($t, 'short', (0, 0.01, 0.02) x 3);
+    is(scalar @warnings, 0, 'No resolution warning before 10 trials');
+    run_samples($t, 'short', (0.01) x 5);
+    is(scalar @warnings, 1, 'One resolution warning for short trials');
+    like($warnings[0], qr/Trials of short take about 1 ticks of the cpu clock \(0\.01s each\)/,
+      'Resolution warning text');
+
+    $t->report('short');
+    is(scalar @warnings, 1, 'The warning is given once per tag');
+
+    run_samples($t, 'long', (1, 2) x 10);
+    $t->report('long');
+    is(scalar @warnings, 1, 'No resolution warning for long trials');
+
+    $t = Benchmark::Timer->new(measure => 'cpu');
+    run_samples($t, 'few', 0.01, 0.02);
+    $t->report('few');
+    is(scalar @warnings, 2, 'report() checks tags with fewer than 10 trials');
 }
 
 done_testing();

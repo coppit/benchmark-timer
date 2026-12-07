@@ -9,6 +9,8 @@ Revision history for Benchmark-Timer
     for more trials
   - Add any_need_more_samples(), for loops that alternate trials of several
     tags
+  - Warn when the trials of a tag are only a few ticks of the clock long,
+    since rounding then distorts the results
   - need_more_samples() no longer divides by zero when every trial took no
     measurable time
   - Document that stop() returns seconds, not milliseconds
