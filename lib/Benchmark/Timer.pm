@@ -437,12 +437,18 @@ sub _cpu_seconds {
               while $next == $start && time < $deadline;
             $step = $next - $start;
         } else {
-            my $start = [ gettimeofday ];
-            my $next;
-            do { $next = [ gettimeofday ] }
-              while $next->[0] == $start->[0] && $next->[1] == $start->[1]
-                && time < $deadline;
-            $step = tv_interval($start, $next);
+            # A fine clock can move more than one step while it is read, so
+            # take the smallest of several steps
+            foreach (1 .. 10) {
+                my $start = [ gettimeofday ];
+                my $next;
+                do { $next = [ gettimeofday ] }
+                  while $next->[0] == $start->[0] && $next->[1] == $start->[1]
+                    && time < $deadline;
+                my $this_step = tv_interval($start, $next);
+                $step = $this_step if $this_step > 0
+                  && ($step == 0 || $this_step < $step);
+            }
         }
 
         return $step unless $step > 0;
@@ -474,11 +480,15 @@ sub _check_resolution {
     # Allow for floating point error in the division
     return if $ticks >= RESOLUTION_TICKS * (1 - 1e-9);
 
-    carp sprintf 'Trials of %s take about %.0f ticks of the %s clock '
-      . '(%gs each), so rounding can distort the results. Run the code '
+    my $tick = $resolution >= 0.001 ?
+      sprintf('%gms', $resolution * 1_000) :
+      sprintf('%gus', $resolution * 1_000_000);
+
+    carp sprintf 'Trials of %s are shorter than %d ticks of the %s clock '
+      . '(%s per tick), so rounding can distort the results. Run the code '
       . 'several times between start() and stop(), and pass the number of '
       . 'times as batch_size to new()',
-      $tag, $ticks, $self->[MEASURE], $resolution;
+      $tag, RESOLUTION_TICKS, $self->[MEASURE], $tick;
 }
 
 

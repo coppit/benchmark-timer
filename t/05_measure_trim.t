@@ -171,7 +171,7 @@ foreach my $measure ('wall', 'cpu') {
     is(scalar @warnings, 0, 'No resolution warning before 10 trials');
     run_samples($t, 'short', (0.01) x 5);
     is(scalar @warnings, 1, 'One resolution warning for short trials');
-    like($warnings[0], qr/Trials of short take about 1 ticks of the cpu clock \(0\.01s each\)/,
+    like($warnings[0], qr/^Trials of short are shorter than 100 ticks of the cpu clock \(10ms per tick\)/,
       'Resolution warning text');
 
     $t->report('short');
