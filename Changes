@@ -11,6 +11,7 @@ Revision history for Benchmark-Timer
     tags
   - need_more_samples() no longer divides by zero when every trial took no
     measurable time
+  - Document that stop() returns seconds, not milliseconds
 
 0.7200  2026-12-06
   - Fix minimum perl version

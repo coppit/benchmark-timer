@@ -655,7 +655,7 @@ elapsed time.
 
 Record timing information. If $tag is supplied, it must correspond to one
 given to a previously called C<start()> call. It returns the elapsed time in
-milliseconds.  C<stop()> croaks if the timer gets out of sync (e.g. the number
+seconds.  C<stop()> croaks if the timer gets out of sync (e.g. the number
 of C<start()>s does not match the number of C<stop()>s.)
 
 =item $t->need_more_samples($tag);
