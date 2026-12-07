@@ -1,5 +1,22 @@
 Revision history for Benchmark-Timer
 
+0.7300  Not Released
+  - Add a "measure" option: measure => 'cpu' times the CPU used by the
+    process and its children instead of wall time, for steadier numbers on
+    a busy machine
+  - Add a "trim" option that averages with a trimmed mean, so a few slow
+    outliers no longer inflate the error and keep need_more_samples() asking
+    for more trials
+  - Add any_need_more_samples(), for loops that alternate trials of several
+    tags
+  - Add a "batch_size" option for timing code that runs several times per
+    trial; results are per run of the code
+  - Warn when the trials of a tag are only a few ticks of the clock long,
+    since rounding then distorts the results, and suggest batch_size
+  - need_more_samples() no longer divides by zero when every trial took no
+    measurable time
+  - Document that stop() returns seconds, not milliseconds
+
 0.7200  2026-12-06
   - Fix minimum perl version
   - Switch the build from Module::Install to plain ExtUtils::MakeMaker
