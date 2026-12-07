@@ -19,6 +19,8 @@ use constant SKIPCOUNT  => 6;
 use constant CONFIDENCE => 7;
 use constant ERROR      => 8;
 use constant STAT       => 9;
+use constant MEASURE    => 10;
+use constant TRIM       => 11;
 
 # ------------------------------------------------------------------------
 # Constructor
@@ -38,7 +40,7 @@ sub reset {
     my $self = shift;
     my %args = @_;
 
-    $self->[BEFORE] = {};          # [ gettimeofday ] storage
+    $self->[BEFORE] = {};          # start time storage
     $self->[ELAPSED] = {};         # elapsed fractional seconds
     $self->[LASTTAG] = undef;      # what the last tag was
     $self->[TAGS] = [];            # keep list of tags in order seen
@@ -48,6 +50,8 @@ sub reset {
     delete $self->[CONFIDENCE];    # confidence factor
     delete $self->[ERROR];         # allowable error
     delete $self->[STAT];          # stat objects for each tag
+    $self->[MEASURE] = 'wall';     # what to measure: 'wall' or 'cpu'
+    $self->[TRIM] = 0;             # fraction trimmed from each end
 
     if(exists $args{skip}) {
         croak 'argument skip must be a non-negative integer'
@@ -68,6 +72,23 @@ sub reset {
                and $args{minimum} >= $self->[SKIP];
         $self->[MINIMUM] = $args{minimum};
         delete $args{minimum};
+    }
+
+    if(exists $args{measure}) {
+        croak q{argument measure must be 'wall' or 'cpu'}
+            unless defined $args{measure}
+               and $args{measure} =~ /^(?:wall|cpu)$/;
+        $self->[MEASURE] = $args{measure};
+        delete $args{measure};
+    }
+
+    if(exists $args{trim}) {
+        croak 'argument trim must be a number from 0 up to (but not including) 0.5'
+            unless defined $args{trim}
+               and $args{trim} =~ /^(?:\d+\.?\d*|\.\d+)$/
+               and $args{trim} < 0.5;
+        $self->[TRIM] = $args{trim};
+        delete $args{trim};
     }
 
     my $confidence_is_valid = 
@@ -99,6 +120,10 @@ sub reset {
         # require people to install it...
         croak 'Could not load the Statistics::PointEstimation module'
           unless eval {require Statistics::PointEstimation};
+
+        # Statistics::PointEstimation depends on it, so it is there too
+        croak 'Could not load the Statistics::Distributions module'
+          if $self->[TRIM] && !eval {require Statistics::Distributions};
     }
 
     if(%args) {
@@ -121,7 +146,8 @@ sub start {
             $self->[SKIPCOUNT]->{$tag}--;
         } else {
             $self->[SKIPCOUNT]->{$tag} = 0;
-            push @{$self->[BEFORE]->{$tag}}, [ gettimeofday ];
+            push @{$self->[BEFORE]->{$tag}},
+              $self->[MEASURE] eq 'cpu' ? _cpu_time() : [ gettimeofday ];
         }
     } else {
         push @{$self->[TAGS]}, $tag;
@@ -130,15 +156,17 @@ sub start {
             $self->[SKIPCOUNT]->{$tag}--;
         } else {
             $self->[SKIPCOUNT]->{$tag} = 0;
-            $self->[BEFORE]->{$tag} = [ [ gettimeofday ] ]
+            $self->[BEFORE]->{$tag} =
+              [ $self->[MEASURE] eq 'cpu' ? _cpu_time() : [ gettimeofday ] ];
         }
     }
 }
 
 
 sub stop {
-    my $after = [ gettimeofday ];    # minimize overhead
     my $self = shift;
+    my $after = $self->[MEASURE] eq 'cpu' ?    # minimize overhead
+      _cpu_time() : [ gettimeofday ];
     my $tag = shift || $self->[LASTTAG] || '_default';
 
     croak 'must call $t->start($tag) before $t->stop($tag)'
@@ -158,7 +186,7 @@ sub stop {
       $self->[STAT]->{$tag}->set_significance($self->[CONFIDENCE]);
     }
 
-    my $elapsed = tv_interval($before, $after);
+    my $elapsed = ref $before ? tv_interval($before, $after) : $after - $before;
 
     if($i > 0) {
         push @{$self->[ELAPSED]->{$tag}}, $elapsed;
@@ -185,16 +213,31 @@ sub need_more_samples {
       if !defined $self->[STAT]->{$tag} ||
       $self->[STAT]->{$tag}->count < $self->[MINIMUM];
 
-    # For debugging
-#    printf STDERR "Average: %.5f +/- %.5f, Samples: %d\n",
-#      $self->[STAT]->{$tag}->mean(), $self->[STAT]->{$tag}->delta(),
-#      $self->[STAT]->{$tag}->count;
-#    printf STDERR "Percent Error: %.5f > %.5f\n",
-#      $self->[STAT]->{$tag}->delta() / $self->[STAT]->{$tag}->mean() * 100,
-#      $self->[ERROR];
+    my ($mean, $delta) = $self->_estimate($tag);
 
-    return (($self->[STAT]->{$tag}->delta() / $self->[STAT]->{$tag}->mean() * 100) >
-      $self->[ERROR]);
+    # Too few samples (after trimming) to estimate the error
+    return 1 unless defined $delta;
+
+    # Every sample was the same, e.g. below the clock's resolution
+    return 0 if $delta == 0;
+
+    return 1 if $mean <= 0;
+
+    return $delta / $mean * 100 > $self->[ERROR];
+}
+
+
+sub any_need_more_samples {
+    my $self = shift;
+    my @tags = @_ ? @_ : @{$self->[TAGS]};
+
+    return 1 unless @tags;
+
+    foreach my $tag (@tags) {
+        return 1 if $self->need_more_samples($tag);
+    }
+
+    return 0;
 }
 
 
@@ -258,6 +301,12 @@ sub _report {
       $report .= sprintf "\%d trial of \%s (\%s total)\n",
         $n, $tag, _timestr($total);
     }
+    elsif ($self->[TRIM])
+    {
+      $report .= sprintf "\%d trials of \%s (\%s total), \%s/trial (\%s%% trimmed mean)\n",
+        $n, $tag, _timestr($total), _timestr($self->result($tag)),
+        $self->[TRIM] * 100;
+    }
     else
     {
       $report .= sprintf "\%d trials of \%s (\%s total), \%s/trial\n",
@@ -266,10 +315,9 @@ sub _report {
 
     if (defined $self->[STAT]->{$tag})
     {
-      my $delta = 0;
-      $delta = $self->[STAT]->{$tag}->delta()
-        if defined $self->[STAT]->{$tag}->delta();
-      
+      my (undef, $delta) = $self->_estimate($tag);
+      $delta = 0 unless defined $delta;
+
       $report .= sprintf "Error: +/- \%.5f with \%s confidence\n",
         $delta, $self->[CONFIDENCE];
     }
@@ -286,9 +334,7 @@ sub result {
         carp join ' ', 'tag', $tag, 'still running';
         return;
     }
-    my @times = @{$self->[ELAPSED]->{$tag}};
-    my $total = 0; $total += $_ foreach @times;
-    return $total / @times;
+    return (_trimmed_stats($self->[ELAPSED]->{$tag}, $self->[TRIM]))[0];
 }
 
 
@@ -324,6 +370,75 @@ sub data {
 
 # ------------------------------------------------------------------------
 # Internal utility subroutines
+
+# _cpu_time() returns the CPU time (user and system) used so far by this
+# process and by the child processes it has waited for.
+
+sub _cpu_time {
+    my ($user, $system, $child_user, $child_system) = times;
+    return $user + $system + $child_user + $child_system;
+}
+
+
+# _estimate($tag) returns the mean of the samples for $tag and the half-width
+# of its confidence interval. The half-width is undef if there are too few
+# samples to compute it.
+
+sub _estimate {
+    my $self = shift;
+    my $tag = shift;
+
+    unless ($self->[TRIM]) {
+        my $stat = $self->[STAT]->{$tag};
+        return ($stat->mean, $stat->delta);
+    }
+
+    my ($mean, $standard_error, $df) =
+      _trimmed_stats($self->[ELAPSED]->{$tag}, $self->[TRIM]);
+
+    return ($mean, undef) unless defined $standard_error;
+
+    my $alpha = (100 - $self->[CONFIDENCE]) / 200;
+    my $t_value = abs Statistics::Distributions::tdistr($df, $alpha);
+
+    return ($mean, $t_value * $standard_error);
+}
+
+
+# _trimmed_stats(\@samples, $trim) drops the fraction $trim of the samples
+# from each end and returns the mean of the rest, the standard error of that
+# trimmed mean and its degrees of freedom (Tukey and McLaughlin's estimate,
+# from the winsorized variance). The standard error and degrees of freedom
+# are undef if fewer than two samples remain.
+
+sub _trimmed_stats {
+    my ($samples, $trim) = @_;
+
+    my $n = @$samples;
+    my $g = int($trim * $n);
+    my @sorted = $g ? sort { $a <=> $b } @$samples : @$samples;
+    my $h = $n - 2 * $g;
+
+    my $total = 0;
+    $total += $_ foreach @sorted[$g .. $n - $g - 1];
+    my $mean = $total / $h;
+
+    return ($mean) if $h < 2;
+
+    # Winsorize: replace the trimmed samples with the nearest kept ones
+    my @winsorized = (($sorted[$g]) x $g, @sorted[$g .. $n - $g - 1],
+      ($sorted[$n - $g - 1]) x $g);
+
+    my $winsorized_mean = 0;
+    $winsorized_mean += $_ / $n foreach @winsorized;
+
+    my $sum_of_squares = 0;
+    $sum_of_squares += ($_ - $winsorized_mean) ** 2 foreach @winsorized;
+
+    my $standard_error = sqrt($sum_of_squares / ($h * ($h - 1)));
+
+    return ($mean, $standard_error, $h - 1);
+}
 
 # _timestr($sec) takes a floating-point number of seconds and formats
 # it in a sensible way, commifying large numbers of seconds, and
@@ -407,6 +522,24 @@ Benchmark::Timer - Benchmarking with statistical confidence
   }
   print $t->report;
 
+  # --------------------------------------------------------------------
+
+  # Comparing two programs on a busy machine: measure CPU time (including
+  # child processes), ignore the slowest and fastest 10% of the trials,
+  # and alternate the trials until both averages are known well enough
+  use Benchmark::Timer;
+  $t = Benchmark::Timer->new(measure => 'cpu', trim => 0.1,
+    minimum => 10, confidence => 95, error => 2);
+
+  while($t->any_need_more_samples('old', 'new')) {
+      foreach my $tag ('old', 'new') {
+          $t->start($tag);
+          system "./$tag-program";
+          $t->stop($tag);
+      }
+  }
+  print $t->reports;
+
 =head1 DESCRIPTION
 
 The Benchmark::Timer class allows you to time portions of code
@@ -474,6 +607,36 @@ when it is okay to stop.
 
 If you specify a confidence you must also specify an error.
 
+=item measure
+
+What to measure: C<'wall'> (the default) for elapsed real time, from
+L<Time::HiRes>, or C<'cpu'> for the CPU time (user plus system) used by this
+process and by the child processes it has waited for, from Perl's C<times>.
+
+CPU time is not affected by other programs competing for the machine or by
+time spent waiting, so it is more stable than wall time on a busy machine.
+But it counts nothing while your code waits for disk or network, and its
+resolution is coarse (often 1/100 of a second), so the trials you time
+should take much longer than that. A child's CPU time is counted only once
+the child has been waited for (as C<system> and backticks do). Perl on
+Windows doesn't report the CPU time of child processes.
+
+=item trim
+
+The fraction of trials, from 0 up to (but not including) 0.5, to drop from
+each end of the sorted timings before averaging. For example, a value of 0.1
+ignores the fastest 10% and the slowest 10% of the trials. The default is 0,
+which keeps every trial.
+
+A few slow outliers, such as a trial interrupted by another program, can
+pull the plain mean up and widen its error a lot, so that
+C<need_more_samples()> asks for many more samples. A trimmed mean is far less
+sensitive to them. When trim is set, C<result()>, C<results()> and
+C<report()> give the trimmed mean, and C<need_more_samples()> and
+C<report()> use its error, estimated from the winsorized variance (Tukey and
+McLaughlin) with a t distribution on the remaining trials' degrees of
+freedom. C<data()> still returns every trial.
+
 =back
 
 =item $t->reset;
@@ -502,7 +665,15 @@ return true if that error exceeds the user-specified error. If a $tag is
 supplied, it must correspond to one given to a previously called C<start()>
 call. 
 
-This routine assumes that the data are normally distributed.
+This routine assumes that the data are normally distributed. If they have
+outliers, consider the trim option of the constructor.
+
+=item $t->any_need_more_samples(@tags);
+
+Returns true if C<need_more_samples()> is true for any of @tags, which is
+handy when you alternate trials of several tags in one loop. A tag that has
+not been started yet needs samples. With no @tags, it checks every tag
+started so far, and returns true if there are none.
 
 =item $t->report($tag);
 
@@ -525,7 +696,8 @@ tag is still active.
 =item $t->result($tag);
 
 Return the time it took for $tag to elapse, or the mean time it took for $tag
-to elapse once, if $tag was used to time code more than once. C<result()> will
+to elapse once, if $tag was used to time code more than once. With the trim
+option, the mean is the trimmed mean. C<result()> will
 complain (via a warning) if a tag is still active.
 
 =item $t->results;
