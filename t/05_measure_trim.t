@@ -188,6 +188,20 @@ foreach my $measure ('wall', 'cpu') {
 }
 
 # ------------------------------------------------------------------------
+# _timestr rounds before choosing a format (GitHub issue 4: perls built
+# with long doubles turned 30s into 30.000s)
+
+is(Benchmark::Timer::_timestr(30 + 1e-12), '30s', '_timestr just above 30s');
+is(Benchmark::Timer::_timestr(30 - 1e-12), '30s', '_timestr just below 30s');
+is(Benchmark::Timer::_timestr(0.03 + 1e-15), '30ms',
+  '_timestr just above 30ms');
+is(Benchmark::Timer::_timestr(0.03 - 1e-15), '30ms',
+  '_timestr just below 30ms');
+is(Benchmark::Timer::_timestr(1.5), '1.500s', '_timestr keeps decimals');
+is(Benchmark::Timer::_timestr(0.0125), '12.500ms',
+  '_timestr keeps decimals for ms');
+
+# ------------------------------------------------------------------------
 # batch_size
 
 foreach my $bad (undef, '', 0, -1, 1.5, 'x') {

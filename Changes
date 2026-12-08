@@ -1,5 +1,9 @@
 Revision history for Benchmark-Timer
 
+0.7301  Not Released
+  - report() no longer shows whole times as "30.000s" on perls built with
+    long doubles (https://github.com/coppit/benchmark-timer/issues/4)
+
 0.7300  2026-12-07
   - Add a "measure" option: measure => 'cpu' times the CPU used by the
     process and its children instead of wall time, for steadier numbers on

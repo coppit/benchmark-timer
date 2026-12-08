@@ -564,10 +564,9 @@ sub _timestr {
     if($sec >= 1_000) {
         $retstr = _commify(int $sec) . 's';
     } elsif($sec >= 1) {
-        $retstr = sprintf $sec == int $sec ? '%ds' : '%0.3fs', $sec;
+        $retstr = _round3($sec) . 's';
     } elsif($sec >= 0.001) {
-        my $ms = $sec * 1_000;
-        $retstr = sprintf $ms == int $ms ? '%dms' : '%0.3fms', $ms;
+        $retstr = _round3($sec * 1_000) . 'ms';
     } elsif($sec >= 0.000001) {
         $retstr = sprintf '%dus', $sec * 1_000_000;
     } else {
@@ -575,6 +574,16 @@ sub _timestr {
         $retstr = $sec . 's';
     }
     $retstr;
+}
+
+# _round3($n) formats $n with three decimals, dropping them when they are
+# all zero. Rounding first keeps tiny floating-point errors, such as the
+# ones a perl built with long doubles makes, from showing as "30.000".
+
+sub _round3 {
+    my $str = sprintf '%0.3f', shift;
+    $str =~ s/\.000$//;
+    return $str;
 }
 
 
