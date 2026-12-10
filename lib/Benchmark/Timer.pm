@@ -871,6 +871,21 @@ recover the original tag order by assigning to an array instead of a hash.
 
 =back
 
+=head1 OUTPUT AND WARNINGS
+
+Benchmark::Timer never prints. C<report()>, C<reports()>, C<result()> and
+C<results()> return their text or numbers, so you can send them anywhere: to
+a log, a web page, or a file. For example, under mod_perl:
+
+  $r->log->info($t->report);
+
+The module's only other output is its warnings (a tag that is still
+running, too short a trial for the clock, a bad argument to C<new()>), which
+it gives with C<carp>. Catch them with C<$SIG{__WARN__}> to send them to the
+same place:
+
+  local $SIG{__WARN__} = sub { $r->log->warn(@_) };
+
 =head1 BUGS
 
 Benchmarking is an inherently futile activity, fraught with uncertainty
