@@ -4,6 +4,9 @@ Revision history for Benchmark-Timer
   - report() no longer shows whole times as "30.000s" on perls built with
     long doubles (https://github.com/coppit/benchmark-timer/issues/4)
   - Move the TODO item to a GitHub issue and remove the TODO file
+  - Document that the module never prints, and how to send its reports and
+    warnings to a logger such as mod_perl's
+    (https://github.com/coppit/benchmark-timer/issues/6)
 
 0.7300  2026-12-07
   - Add a "measure" option: measure => 'cpu' times the CPU used by the
