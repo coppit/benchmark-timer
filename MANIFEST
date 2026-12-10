@@ -4,7 +4,6 @@ MANIFEST
 Makefile.PL
 README.md
 delta.pl
-TODO
 
 # The module files
 lib/Benchmark/Timer.pm
