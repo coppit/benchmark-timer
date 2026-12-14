@@ -5,7 +5,6 @@ use strict;
 use warnings;
 
 use Carp;
-use Statistics::Distributions;
 use Time::HiRes;
 
 our $VERSION = '0.7300';
@@ -127,6 +126,10 @@ sub reset
 
   if (exists $args{'confidence'})
   {
+    # Load it only here, so that timing without confidence and error doesn't need it
+    croak "confidence and error need the Statistics::Distributions module, which isn't installed"
+      unless eval { require Statistics::Distributions };
+
     $self->[CONFIDENCE] = delete $args{'confidence'};
     $self->[ERROR] = delete $args{'error'};
   }
@@ -746,6 +749,9 @@ compute the estimated error for the collected data, so that it can determine
 when it is okay to stop.
 
 If you specify a confidence you must also specify an error.
+
+Confidence and error need the L<Statistics::Distributions> module. Without
+it, C<new()> croaks when you give them, and everything else works.
 
 =item batch_size
 

@@ -117,7 +117,10 @@ foreach my $good (0, '0.1', '.25', '0.49')
 #-----------------------------------------------------------------------------------------------------------------------
 # Stopping rules
 
+SKIP:
 {
+  skip 'Statistics::Distributions is not installed', 7 unless eval { require Statistics::Distributions };
+
   # Mostly 1s with jitter, plus an outlier of 50 every 10 samples
   my @samples = map { $_ % 10 == 5 ? 50 : 1 + ($_ % 3) / 100 } 1 .. 40;
 

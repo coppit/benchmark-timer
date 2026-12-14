@@ -12,6 +12,7 @@ use Benchmark::Timer;
 # Run the SYNOPSIS of the documentation as it is written, so that it keeps working
 
 plan skip_all => 'The SYNOPSIS runs ./old-program and ./new-program, which needs a Unix shell' if $^O eq 'MSWin32';
+plan skip_all => 'The SYNOPSIS needs Statistics::Distributions' unless eval { require Statistics::Distributions };
 
 my $module = File::Spec->catfile('lib', 'Benchmark', 'Timer.pm');
 

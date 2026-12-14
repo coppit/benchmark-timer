@@ -24,7 +24,11 @@ print $t->report;
 
 ## Dependencies
 
-To use this module, you need perl 5.8.1 or newer and Statistics::Distributions.
+To use this module, you need perl 5.8.1 or newer.
+
+The statistical features (the confidence and error options, and
+`need_more_samples()`) also need Statistics::Distributions. CPAN clients list
+it as a recommended module; with cpanm, add `--with-recommends` to install it.
 
 ## Installation
 

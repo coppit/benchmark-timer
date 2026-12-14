@@ -26,9 +26,10 @@ Revision history for Benchmark-Timer
   - Round times under a millisecond to the nearest microsecond in report(),
     instead of truncating 15us to 14us
   - Fix delta.pl, which called a function that no longer exists
-  - Compute the confidence interval directly with Statistics::Distributions,
-    which is now required, instead of through Statistics::PointEstimation
-    and its dependencies. The statistical features always work now
+  - Compute the confidence interval directly with Statistics::Distributions
+    instead of through Statistics::PointEstimation and its dependencies.
+    It stays optional: new() croaks if confidence and error are given
+    without it
   - Time wall time with the monotonic clock where the system has one, so
     changes to the system time don't distort it
   - Show times under a microsecond in nanoseconds in report()
