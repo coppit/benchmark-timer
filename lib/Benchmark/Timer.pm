@@ -80,7 +80,6 @@ sub reset
   {
     croak "argument minimum must be a non-negative integer"
       unless defined $args{'minimum'} && $args{'minimum'} =~ /^\d+$/;
-    croak "argument minimum must be greater than or equal to skip" unless $args{'minimum'} >= $self->[SKIP];
 
     $self->[MINIMUM] = delete $args{'minimum'};
   }

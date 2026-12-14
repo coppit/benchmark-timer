@@ -51,6 +51,9 @@ eval { my $t = Benchmark::Timer->new( skip => 'foo' ) };
 # 4
 like($@, qr/argument skip/, 'Argument skip 2');
 
+eval { my $t = Benchmark::Timer->new( skip => 2, minimum => 1 ) };
+is($@, '', 'Minimum smaller than skip');
+
 eval { my $t = Benchmark::Timer->new( skip => -1 ) };
 
 # 5
