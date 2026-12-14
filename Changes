@@ -1,6 +1,6 @@
 Revision history for Benchmark-Timer
 
-0.7400  Not Released
+0.7400  2026-12-14
   - Add Benchmark::Timer::Compare, which times two or more versions of some
     code in turn and stops once each one's difference from a baseline is
     clear: settled when it is known to within 20% of itself, or when the
