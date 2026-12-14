@@ -74,7 +74,7 @@ sub count
 {
   my ($compare, $label) = @_;
 
-  my @times = $compare->timer->data($label);
+  my @times = $compare->timer($label)->data($label);
 
   return scalar @times;
 }
@@ -309,6 +309,38 @@ sub count
   my $compare = run_compare({quick => 1, slow => 1.5}, {quick => 0.3, slow => 0.3}, baseline => 'quick');
 
   cmp_ok(count($compare, 'quick'), '>', count($compare, 'slow'), 'The quicker version runs more trials');
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# Batch sizes
+
+{
+  my $compare = Benchmark::Timer::Compare->new(labels => ['old', 'new'], baseline => 'old',
+    batch_size => {old => 1, new => 50});
+  is($compare->batch_size('old'), 1, 'Batch size by label: old');
+  is($compare->batch_size('new'), 50, 'Batch size by label: new');
+
+  eval { Benchmark::Timer::Compare->new(labels => ['old', 'new'], baseline => 'old', batch_size => {other => 2}) };
+  like($@, qr/isn't one of the labels/, 'Batch size for an unknown label');
+
+  eval { Benchmark::Timer::Compare->new(labels => ['old', 'new'], baseline => 'old', batch_size => 'auto') };
+  like($@, qr/only with compare/, 'Automatic batch size needs compare()');
+}
+
+# With a clock that ticks every millisecond, a run of 0.1 ms gets a batch of 0.1 s or more, and a run of 1 s gets 1
+{
+  no warnings 'redefine';
+  local *Benchmark::Timer::_clock_resolution = sub { 0.001 };
+
+  my $compare = run_compare({slow => 1, quick => 0.0001}, {slow => 0.05, quick => 0.05}, baseline => 'slow',
+    batch_size => 'auto');
+
+  is($compare->batch_size('slow'), 1, 'Automatic batch size of a slow version');
+  my $quick = $compare->batch_size('quick');
+  ok($quick >= 1000 && $quick <= 1500, "Automatic batch size of a quick version ($quick)");
+  is(state_of($compare, 'quick'), 'different', 'Automatic batch sizes still compare per run');
+  my %result = $compare->result('quick');
+  ok($result{'ratio'} > 0.00008 && $result{'ratio'} < 0.00012, "Ratio per run, not per batch ($result{'ratio'})");
 }
 
 done_testing();

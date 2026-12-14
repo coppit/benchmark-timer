@@ -20,6 +20,17 @@ our @EXPORT_OK = ('compare');
 # about 95% confidence that the means differ, when the two are about as noisy as each other.
 use constant BAR_CONFIDENCE => 84;
 
+# batch_size => 'auto' makes each trial last at least this many ticks of the clock (as Benchmark::Timer asks), this many
+# times the overhead of timing a trial, and this many seconds, up to this many runs. It measures the overhead this many
+# times.
+use constant {
+  CALIBRATION_TICKS     => 100,
+  CALIBRATION_OVERHEADS => 100,
+  CALIBRATION_FLOOR     => 0.001,
+  CALIBRATION_MAXIMUM   => 1_000_000_000,
+  CALIBRATION_SAMPLES   => 21,
+};
+
 #-----------------------------------------------------------------------------------------------------------------------
 
 sub compare
@@ -34,13 +45,17 @@ sub compare
     croak "the code for $label must be a code reference" unless ref $code->{$label} eq 'CODE';
   }
 
+  my $auto = exists $args{'batch_size'} && defined $args{'batch_size'} && $args{'batch_size'} eq 'auto';
+  $args{'batch_size'} = {map { $_ => 1 } keys %$code} if $auto;
+
   my $self = __PACKAGE__->new(labels => [sort keys %$code], %args);
 
-  my $batch = $self->{'batch_size'};
+  $self->_calibrate($code) if $auto;
 
   while (defined(my $label = $self->next_label))
   {
     my $sub = $code->{$label};
+    my $batch = $self->{'batch_size'}{$label};
 
     $self->start($label);
     $sub->() foreach 1 .. $batch;
@@ -69,11 +84,12 @@ sub new
     max_time         => undef,  # Seconds to run before giving up, or undef for no limit
     max_trials       => undef,  # Trials to run before giving up, or undef for no limit
     paired           => 0,      # True to compare the versions' trials round by round
-    batch_size       => 1,      # Runs of the code in each trial
+    batch_size       => {},     # Runs of the code in each trial of each label
     trim             => 0,      # Fraction of the trials trimmed from each end
     on_update        => undef,  # Called after every trial
     on_change        => undef,  # Called when a comparison's state changes
-    timer            => undef,  # The Benchmark::Timer that takes the measurements
+    timers           => {},     # The Benchmark::Timer of each label, which takes its measurements
+    timer_args       => {},     # The arguments for the timers
     queue            => [],     # The labels to run next, in order
     trials           => 0,      # Trials run, skipped ones included
     start_time       => undef,  # When the first trial was asked for
@@ -161,16 +177,44 @@ sub new
     $self->{$name} = $value;
   }
 
-  # The timer checks the arguments that it takes itself
+  my %batch = map { $_ => 1 } @$labels;
+
+  if (exists $args{'batch_size'})
+  {
+    my $value = delete $args{'batch_size'};
+
+    croak "batch_size => 'auto' works only with compare(), which runs the code itself"
+      if defined $value && $value eq 'auto';
+
+    if (ref $value eq 'HASH')
+    {
+      foreach my $label (keys %$value)
+      {
+        croak "batch_size names $label, which isn't one of the labels" unless $seen{$label};
+        $batch{$label} = $value->{$label};
+      }
+    }
+    else
+    {
+      $batch{$_} = $value foreach @$labels;
+    }
+  }
+
+  # The timers check the arguments that they take themselves
   my %timer_args;
-  foreach my $name ('skip', 'measure', 'trim', 'batch_size')
+  foreach my $name ('skip', 'measure', 'trim')
   {
     $timer_args{$name} = delete $args{$name} if exists $args{$name};
   }
 
-  $self->{'timer'} = Benchmark::Timer->new(%timer_args);
-  $self->{'batch_size'} = $timer_args{'batch_size'} if exists $timer_args{'batch_size'};
+  $self->{'timer_args'} = \%timer_args;
   $self->{'trim'} = $timer_args{'trim'} if exists $timer_args{'trim'};
+
+  foreach my $label (@$labels)
+  {
+    $self->{'timers'}{$label} = Benchmark::Timer->new(%timer_args, batch_size => $batch{$label});
+    $self->{'batch_size'}{$label} = $batch{$label};
+  }
 
   croak "comparing needs the Statistics::Distributions module, which isn't installed"
     unless eval { require Statistics::Distributions };
@@ -223,7 +267,7 @@ sub start
 
   croak "unknown label " . (defined $label ? $label : 'undef') unless $self->_is_label($label);
 
-  $self->{'timer'}->start($label);
+  $self->{'timers'}{$label}->start($label);
 
   return;
 }
@@ -237,7 +281,7 @@ sub stop
 
   croak "unknown label " . (defined $label ? $label : 'undef') unless $self->_is_label($label);
 
-  my $elapsed = $self->{'timer'}->stop($label);
+  my $elapsed = $self->{'timers'}{$label}->stop($label);
 
   $self->{'trials'}++;
   $self->{'elapsed'} = _now() - $self->{'start_time'} if defined $self->{'start_time'};
@@ -282,8 +326,23 @@ sub result
 sub timer
 {
   my $self = shift;
+  my $label = shift;
 
-  return $self->{'timer'};
+  croak "unknown label " . (defined $label ? $label : 'undef') unless $self->_is_label($label);
+
+  return $self->{'timers'}{$label};
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub batch_size
+{
+  my $self = shift;
+  my $label = shift;
+
+  croak "unknown label " . (defined $label ? $label : 'undef') unless $self->_is_label($label);
+
+  return $self->{'batch_size'}{$label};
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -353,7 +412,7 @@ sub chart
 
   foreach my $label (@{$self->{'labels'}})
   {
-    my @times = $self->{'timer'}->data($label);
+    my @times = $self->_samples($label);
     next unless @times;
 
     my ($mean, $standard_error, $df) = Benchmark::Timer::_trimmed_stats(\@times, $self->{'trim'});
@@ -406,6 +465,69 @@ sub chart
   }
 
   return $chart;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# For batch_size => 'auto': runs the code of each label untimed, more times at each try, until they take at least
+# CALIBRATION_TICKS ticks of the clock and CALIBRATION_OVERHEADS times the overhead of timing a trial, and makes that
+# the label's batch size. The runs also warm up caches.
+sub _calibrate
+{
+  my $self = shift;
+  my $code = shift;
+
+  my $measure = exists $self->{'timer_args'}{'measure'} ? $self->{'timer_args'}{'measure'} : 'wall';
+  my $clock = $measure eq 'cpu' ? \&Benchmark::Timer::_cpu_time : \&Benchmark::Timer::_wall_time;
+
+  # The overhead of timing an empty trial, the median of several. Its trials are meant to be too short, so don't warn.
+  my @overheads;
+  {
+    local $SIG{'__WARN__'} = sub { };
+
+    my $timer = Benchmark::Timer->new(measure => $measure);
+    foreach (1 .. CALIBRATION_SAMPLES)
+    {
+      $timer->start('empty');
+      $timer->stop('empty');
+    }
+    @overheads = sort { $a <=> $b } $timer->data('empty');
+  }
+  my $overhead = $overheads[$#overheads / 2];
+
+  my $resolution = Benchmark::Timer::_clock_resolution($measure);
+
+  my $target = CALIBRATION_TICKS * $resolution;
+  $target = CALIBRATION_OVERHEADS * $overhead if CALIBRATION_OVERHEADS * $overhead > $target;
+  $target = CALIBRATION_FLOOR if $target < CALIBRATION_FLOOR;
+
+  foreach my $label (@{$self->{'labels'}})
+  {
+    my $sub = $code->{$label};
+    my $runs = 1;
+
+    while (1)
+    {
+      my $before = $clock->();
+      $sub->() foreach 1 .. $runs;
+      my $elapsed = $clock->() - $before;
+
+      last if $elapsed >= $target || $runs >= CALIBRATION_MAXIMUM;
+
+      # Jump most of the way when there is a usable measurement, and never more than 100 times
+      my $factor = $elapsed > 0 ? 1.2 * $target / $elapsed : 100;
+      $factor = 2 if $factor < 2;
+      $factor = 100 if $factor > 100;
+
+      $runs = int($runs * $factor + 0.5);
+      $runs = CALIBRATION_MAXIMUM if $runs > CALIBRATION_MAXIMUM;
+    }
+
+    $self->{'batch_size'}{$label} = $runs;
+    $self->{'timers'}{$label} = Benchmark::Timer->new(%{$self->{'timer_args'}}, batch_size => $runs);
+  }
+
+  return;
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -494,7 +616,7 @@ sub _plan_next
   {
     $count{$label} = $self->_count($label);
 
-    my ($mean, $standard_error) = Benchmark::Timer::_trimmed_stats([$self->{'timer'}->data($label)], $self->{'trim'});
+    my ($mean, $standard_error) = Benchmark::Timer::_trimmed_stats([$self->_samples($label)], $self->{'trim'});
 
     $mean{$label} = $mean;
     $spread{$label} = defined $standard_error && $mean > 0 ? $standard_error / $mean * sqrt $count{$label} : 0;
@@ -530,9 +652,20 @@ sub _count
   my $self = shift;
   my $label = shift;
 
-  my @times = $self->{'timer'}->data($label);
+  my @times = $self->_samples($label);
 
   return scalar @times;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The kept times of $label's trials, per run of the code
+sub _samples
+{
+  my $self = shift;
+  my $label = shift;
+
+  return $self->{'timers'}{$label}->data($label);
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -625,8 +758,8 @@ sub _difference
   my $self = shift;
   my $variant = shift;
 
-  my @base = $self->{'timer'}->data($self->{'baseline'});
-  my @times = $self->{'timer'}->data($variant);
+  my @base = $self->_samples($self->{'baseline'});
+  my @times = $self->_samples($variant);
 
   my $minimum = $self->{'minimum'};
 
@@ -832,28 +965,30 @@ Benchmark::Timer::Compare - Compare the speed of code until the difference is cl
 
   use Benchmark::Timer::Compare qw(compare);
 
-  # Run the two versions in turn until it is clear which is faster and by
-  # roughly how much, or that they take the same time to within 1%
+  # Let compare() run the code, and watch the comparison as it goes
   my $comparison = compare(
     {
       old => sub { old_version() },
       new => sub { new_version() },
     },
-    baseline => 'old',
+    baseline   => 'old',
+    batch_size => 'auto',
+    on_update  => sub { print "\e[H\e[J", $_[0]->chart, "\n" },
+    on_change  => sub { print $_[0]->describe($_[1]), "\n" },
   );
 
   print $comparison->summary;
 
   # Prints, for example:
-  #   new is 31% faster than old (27-35%), after 19 and 17 trials
+  #   new is 29% faster than old (24-34%), after 11 and 13 trials
   #   Ranges are 95% confidence intervals.
 
-  # Time code where it runs, choosing the order of the trials yourself
+  # Or run the trials yourself, quietly, in the order next_label() asks for
   my $compare = Benchmark::Timer::Compare->new(
-    labels    => ['old', 'new'],
-    baseline  => 'old',
-    measure   => 'cpu',
-    on_update => sub { print $_[0]->chart, "\n" },
+    labels   => ['old', 'new'],
+    baseline => 'old',
+    measure  => 'cpu',
+    max_time => 180,
   );
 
   while (defined(my $label = $compare->next_label))
@@ -904,6 +1039,67 @@ trial takes (Neyman's allocation), so that a steady or slow version isn't
 run more than it needs. Being quick earns a version at most 10 times the
 trials. (With C<paired>, every version runs once per round
 instead.)
+
+=head2 Two ways to run a comparison
+
+B<compare() runs the loop.> Give C<compare()> a code reference per version
+and it runs them, as many times as it takes, and returns when every
+comparison has settled. Its callbacks are how you watch it: C<on_update>
+runs after every trial, and C<on_change> whenever a comparison changes
+state. To show the progress as it happens, redraw the chart after each
+trial and print each change:
+
+  my $comparison = compare(\%code, baseline => 'old', batch_size => 'auto',
+    on_update => sub { print "\e[H\e[J", $_[0]->chart, "\n" },
+    on_change => sub { print $_[0]->describe($_[1]), "\n" });
+
+While it runs, the screen shows the 84% interval of each version's time
+(two bars that don't overlap mean a difference at about 95%), and the
+changes scroll by:
+
+  new        [-*--]                         694-751ms n=6
+  old (base)                    [----*----] 0.93-1.06s n=6
+
+  new seems 25-36% faster than old
+  new is 29% faster than old (24-34%)
+
+To print only the final results as they settle, which is what a script that
+makes several comparisons usually wants, keep C<on_change> to the settled
+states:
+
+  on_change => sub
+  {
+    my ($compare, $variant, $state) = @_;
+    print $compare->describe($variant), "\n"
+      if $state eq 'different' || $state eq 'same' || $state eq 'inconclusive';
+  },
+
+B<You run the loop.> Use C<new()> when the code can't be a code reference,
+such as timing a program or a request where it already runs, or when you
+want to do other work between trials. Ask C<next_label()> which version to
+run next, time it with C<start()> and C<stop()>, and stop when it returns
+undef. Nothing is printed unless you print it: check C<finished()>,
+C<result()> or C<describe()> whenever it suits you, and print C<summary()>
+at the end:
+
+  my $compare = Benchmark::Timer::Compare->new(labels => ['old', 'new'],
+    baseline => 'old', max_time => 180);
+
+  while (defined(my $label = $compare->next_label))
+  {
+    $compare->start($label);
+    run_program($label);
+    $compare->stop($label);
+  }
+
+  print $compare->summary;
+
+C<new()> takes the same C<on_update> and C<on_change> callbacks, so the
+loop you run can be as chatty as C<compare()>'s, and C<compare()> without
+callbacks is as quiet as your own loop. The difference is only who runs the
+code. C<< batch_size => 'auto' >> needs C<compare()>, because it runs the
+code to calibrate; in your own loop, run the code C<batch_size> times
+between C<start()> and C<stop()>.
 
 =head2 How a comparison settles
 
@@ -959,7 +1155,11 @@ hold together with the confidence asked for (Bonferroni's correction).
 Runs each code reference in turn, as C<next_label()> chooses, until every
 comparison settles, and returns the C<Benchmark::Timer::Compare> object.
 Each trial runs the code C<batch_size> times. Takes the options of C<new()>
-except C<labels>. Not exported by default.
+except C<labels>, and also C<< batch_size => 'auto' >>: before the trials,
+it runs each version's code untimed, more times at each try, until the runs
+take at least 100 ticks of the clock, 100 times the overhead of timing a
+trial, and 1 ms. That becomes the version's batch size, so a quick version
+runs many times per trial and a slow one once. Not exported by default.
 
 =back
 
@@ -1016,7 +1216,13 @@ ratio of the times within each round. That cancels slow drift in the
 machine's speed, but runs a steady version as often as a noisy one.
 Defaults to false.
 
-=item skip, measure, trim, batch_size
+=item batch_size
+
+The runs of the code in each trial, by which the times are divided: a
+number for every version, or a hash of numbers by label. Defaults to 1. See
+also C<< batch_size => 'auto' >> in C<compare()>.
+
+=item skip, measure, trim
 
 As for L<Benchmark::Timer>. Note that C<trim> defaults to 0 there too; 0.2
 makes the comparison robust to occasional slow trials.
@@ -1089,9 +1295,14 @@ Each line ends with the interval and the number of trials kept. Bars that
 don't overlap mean about 95% confidence that the two differ. The bars are
 C<width> columns wide, 30 by default.
 
-=item $timer = $compare->timer;
+=item $timer = $compare->timer($label);
 
-The L<Benchmark::Timer> that takes the measurements, one tag per label.
+The L<Benchmark::Timer> that takes the measurements of $label, under the tag
+$label.
+
+=item $runs = $compare->batch_size($label);
+
+The runs of $label's code in each trial.
 
 =back
 

@@ -9,7 +9,8 @@ Revision history for Benchmark-Timer
     steady or slow one, reports differences that look real early,
     describes results in plain words ("new seems 6-12% slower than old",
     then "new is 9% slower than old (7.6-10%)") and draws the versions'
-    confidence intervals as text bars.
+    confidence intervals as text bars. Each version can have its own batch
+    size, and compare() can choose them (batch_size => 'auto').
 
 0.7301  2026-12-14
   - report() no longer shows whole times as "30.000s" on perls built with
