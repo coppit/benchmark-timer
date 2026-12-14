@@ -62,7 +62,7 @@ sub new
     baseline         => undef,  # The label that the others are compared with
     variants         => [],     # The labels other than the baseline
     confidence       => 95,     # Confidence, in percent, of the reported ranges
-    looks_confidence => 99.9,   # Confidence, in percent, needed to report that a difference looks real
+    looks_confidence => 99.99,  # Confidence, in percent, needed to report that a difference looks real
     precision        => 20,     # Widest allowed range of a real difference, in percent of the difference
     same_within      => 1,      # Largest difference, in percent, that counts as the same
     minimum          => 10,     # Trials of each version kept before any comparison is made
@@ -864,10 +864,11 @@ The interval still includes "no difference".
 
 =item looks
 
-The difference has shown up at C<looks_confidence> (99.9% by default). This
-is an early, tentative report: checking after every trial would make a lower
-bar announce differences that aren't there. (At 95%, about a third of
-comparisons between identical versions would announce one at some point.)
+The difference has shown up at C<looks_confidence> (99.99% by default).
+This is an early, tentative report. It needs a high bar because it is
+checked after every trial: in simulations of identical versions, a 95% bar
+announced a difference at some point in about a third of the runs, 99.9% in
+2%, and 99.99% in none of 400.
 
 =item different (settled)
 
@@ -931,7 +932,7 @@ C<max_time> or C<max_trials>.
 =item looks_confidence
 
 The confidence needed to report that a difference looks real before it
-settles. Defaults to 99.9.
+settles. Defaults to 99.99.
 
 =item max_time
 
