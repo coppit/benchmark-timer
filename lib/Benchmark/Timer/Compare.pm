@@ -66,7 +66,7 @@ sub new
     precision        => 20,     # Widest allowed range of a real difference, in percent of the difference
     same_within      => 1,      # Largest difference, in percent, that counts as the same
     minimum          => 10,     # Trials of each version kept before any comparison is made
-    max_time         => 300,    # Seconds to run before giving up, or undef for no limit
+    max_time         => undef,  # Seconds to run before giving up, or undef for no limit
     max_trials       => undef,  # Trials to run before giving up, or undef for no limit
     paired           => 0,      # True to compare the versions' trials round by round
     batch_size       => 1,      # Runs of the code in each trial
@@ -299,7 +299,12 @@ sub summary
     $summary .= $self->describe($variant) . "\n";
   }
 
-  return $summary . "Ranges are $self->{'confidence'}% confidence intervals.\n";
+  # Only unsettled results give ranges
+  my $ranges = grep { $self->{'results'}{$_}{'state'} !~ /^(?:different|same)$/ } @{$self->{'variants'}};
+
+  $summary .= "Ranges are $self->{'confidence'}% confidence intervals.\n" if $ranges;
+
+  return $summary;
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -318,23 +323,23 @@ sub describe
 
   return "$variant vs $baseline: not enough trials yet ($trials)." if !defined $result{'ratio'};
 
-  if ($state eq 'different' || $state eq 'looks')
-  {
-    my $sentence = _difference_sentence($variant, $baseline, @result{'ratio', 'low', 'high'});
+  # A settled result gives only the estimate: its range is known to be narrow
+  return _difference_sentence($variant, $baseline, $result{'ratio'}) . ". Settled after $trials."
+    if $state eq 'different';
 
-    return "$sentence. Settled after $trials." if $state eq 'different';
-    return "So far, $sentence. Not settled after $trials.";
-  }
+  return "$variant and $baseline take the same time, within $self->{'same_within'}%. Settled after $trials."
+    if $state eq 'same';
 
   my $range = _range_sentence($variant, $baseline, @result{'low', 'high'});
 
-  return "$variant and $baseline take the same time, within $self->{'same_within'}%: $range. $trials."
-    if $state eq 'same';
+  return sprintf("So far, %s looks %s: %s. Not settled after %s.", $variant, $result{'ratio'} < 1 ? 'faster' : 'slower',
+                 $range, $trials)
+    if $state eq 'looks';
 
   return sprintf("Undecided after %s: %s. %s.", _clock($self->{'elapsed'}), $range, $trials)
     if $state eq 'inconclusive';
 
-  return "No difference shown yet: $range. $trials.";
+  return "So far, $range. Not settled after $trials.";
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -657,27 +662,15 @@ sub _interval
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Describes a ratio of times (variant / baseline) known to differ from 1, with its range
+# Describes a ratio of times (variant / baseline) known to differ from 1
 sub _difference_sentence
 {
-  my ($variant, $baseline, $ratio, $low, $high) = @_;
+  my ($variant, $baseline, $ratio) = @_;
 
-  if ($ratio < 1)
-  {
-    return sprintf("%s is %sx as fast as %s (%s-%sx)", $variant, _factor(1 / $ratio), $baseline,
-                   _factor(1 / $high), _factor(1 / $low))
-      if 1 / $ratio >= 2;
-
-    return sprintf("%s takes %s%% less time than %s (%s-%s%%)", $variant, _percent(1 - $ratio), $baseline,
-                   _percent(1 - $high), _percent(1 - $low));
-  }
-
-  return sprintf("%s takes %sx as long as %s (%s-%sx)", $variant, _factor($ratio), $baseline, _factor($low),
-                 _factor($high))
-    if $ratio >= 2;
-
-  return sprintf("%s takes %s%% more time than %s (%s-%s%%)", $variant, _percent($ratio - 1), $baseline,
-                 _percent($low - 1), _percent($high - 1));
+  return sprintf("%s is %sx as fast as %s", $variant, _factor(1 / $ratio), $baseline) if $ratio <= 0.5;
+  return sprintf("%s takes %s%% less time than %s", $variant, _percent(1 - $ratio), $baseline) if $ratio < 1;
+  return sprintf("%s takes %sx as long as %s", $variant, _factor($ratio), $baseline) if $ratio >= 2;
+  return sprintf("%s takes %s%% more time than %s", $variant, _percent($ratio - 1), $baseline);
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -686,6 +679,12 @@ sub _difference_sentence
 sub _range_sentence
 {
   my ($variant, $baseline, $low, $high) = @_;
+
+  return sprintf("%s is between %sx and %sx as fast as %s", $variant, _factor(1 / $high), _factor(1 / $low), $baseline)
+    if $high <= 0.5;
+
+  return sprintf("%s takes between %sx and %sx as long as %s", $variant, _factor($low), _factor($high), $baseline)
+    if $low >= 2;
 
   return sprintf("%s takes between %s%% and %s%% less time than %s", $variant, _percent(1 - $high),
                  _percent(1 - $low), $baseline)
@@ -788,8 +787,7 @@ Benchmark::Timer::Compare - Compare the speed of code until the difference is cl
   print $comparison->summary;
 
   # Prints, for example:
-  #   new takes 31% less time than old (27-35%). Settled after 19 trials of new and 17 of old.
-  #   Ranges are 95% confidence intervals.
+  #   new takes 31% less time than old. Settled after 19 trials of new and 17 of old.
 
   # Time code where it runs, choosing the order of the trials yourself
   my $compare = Benchmark::Timer::Compare->new(
@@ -830,8 +828,8 @@ within C<same_within> percent (1% by default) of each other.
 =item *
 
 A difference close to that line, which is neither clearly real nor clearly
-negligible, runs until C<max_time> or C<max_trials>, and is then reported as
-undecided, with its range.
+negligible, takes the longest. Set C<max_time> or C<max_trials> to stop it
+and report it as undecided, with its range.
 
 =back
 
@@ -937,8 +935,8 @@ settles. Defaults to 99.9.
 
 =item max_time
 
-The seconds to run before giving up on the open comparisons. Defaults to 300.
-undef means no limit.
+The seconds to run before giving up on the open comparisons. Defaults to
+undef, no limit.
 
 =item max_trials
 
@@ -1000,14 +998,16 @@ The ratio and range are undef until there are enough trials.
 =item $text = $compare->describe($variant);
 
 One sentence about the comparison of $variant with the baseline, such as
-"new takes 31% less time than old (27-35%). Settled after 19 trials of new
-and 17 of old."
-Differences of 2x or more are given as "3.1x as fast" or "2.3x as long".
+"new takes 31% less time than old. Settled after 19 trials of new and 17 of
+old." A settled difference is given without its range, which is known to be
+narrow; an unsettled one gives the range so far, such as "So far, new looks
+faster: new takes between 12% and 41% less time than old." Differences of 2x
+or more are given as "3.1x as fast" or "2.3x as long".
 
 =item $text = $compare->summary;
 
-C<describe()> for every variant, one per line, and a line saying how
-confident the ranges are.
+C<describe()> for every variant, one per line, and, if any of them gives a
+range, a line saying how confident the ranges are.
 
 =item $text = $compare->chart( [width => $columns] );
 

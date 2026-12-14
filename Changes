@@ -4,10 +4,10 @@ Revision history for Benchmark-Timer
   - Add Benchmark::Timer::Compare, which times two or more versions of some
     code in turn and stops once each one's difference from a baseline is
     clear: settled when it is known to within 20% of itself, or when the
-    versions are within 1% of each other, or undecided at a time or trial
-    limit. It gives a noisy version more trials than a steady one, reports
+    versions are within 1% of each other, or undecided at an optional time or
+    trial limit. It gives a noisy version more trials than a steady one, reports
     differences that look real early, describes results in plain words
-    ("new takes 31% less time than old (27-35%)") and draws the versions'
+    ("new takes 31% less time than old") and draws the versions'
     confidence intervals as text bars.
 
 0.7301  2026-12-14
