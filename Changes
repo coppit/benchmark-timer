@@ -1,5 +1,11 @@
 Revision history for Benchmark-Timer
 
+0.7401  Not Released
+  - Replace the Free Software Foundation's old postal address in LICENSE with
+    its web addresses, as in the FSF's current license text. Thanks to
+    pghmcfc for the report.
+    https://github.com/coppit/filehandle-unget/issues/9
+
 0.7400  2026-12-14
   - Add Benchmark::Timer::Compare, which times two or more versions of some
     code in turn and stops once each one's difference from a baseline is
