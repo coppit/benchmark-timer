@@ -58,6 +58,16 @@ foreach my $bad (undef, '', 'x', 0, 100, 150)
   }
 }
 
+# Confidence and error without Statistics::Distributions croak, rather than failing later
+{
+  local @INC = (sub { die "Hidden for the test\n" if $_[1] eq 'Statistics/Distributions.pm'; return }, @INC);
+  local %INC = %INC;
+  delete $INC{'Statistics/Distributions.pm'};
+
+  eval { Benchmark::Timer->new(confidence => 95, error => 2) };
+  like($@, qr/need the Statistics::Distributions module/, 'Confidence and error without Statistics::Distributions');
+}
+
 eval { Benchmark::Timer->new(confidence => 95) };
 like($@, qr/both confidence and error/, 'Confidence without error');
 
