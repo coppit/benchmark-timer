@@ -1,5 +1,9 @@
 Revision history for Benchmark-Timer
 
+0.7302  Not Released
+  - A confidence or error of '' or '.' no longer warns "isn't numeric"
+    before being rejected
+
 0.7301  2026-12-14
   - report() no longer shows whole times as "30.000s" on perls built with
     long doubles (https://github.com/coppit/benchmark-timer/issues/4)
