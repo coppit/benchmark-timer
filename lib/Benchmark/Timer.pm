@@ -7,7 +7,7 @@ use warnings;
 use Carp;
 use Time::HiRes;
 
-our $VERSION = '0.7302';
+our $VERSION = '0.7400';
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -980,6 +980,9 @@ running program, when you want the trials of several tags alternated, or
 when you want CPU time including child processes.
 
 =head1 SEE ALSO
+
+L<Benchmark::Timer::Compare>, which runs versions of some code in turn until
+the difference between them is clear.
 
 L<Benchmark>, L<Dumbbench>, L<Time::HiRes>, L<Statistics::Descriptive>
 
