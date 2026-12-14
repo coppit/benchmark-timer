@@ -200,6 +200,8 @@ is(Benchmark::Timer::_timestr(0.03 - 1e-15), '30ms',
 is(Benchmark::Timer::_timestr(1.5), '1.500s', '_timestr keeps decimals');
 is(Benchmark::Timer::_timestr(0.0125), '12.500ms',
   '_timestr keeps decimals for ms');
+is(Benchmark::Timer::_timestr((0.000013 + 0.000017) / 2), '15us',
+  '_timestr rounds microseconds');
 
 # ------------------------------------------------------------------------
 # batch_size

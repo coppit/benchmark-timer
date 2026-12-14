@@ -14,7 +14,7 @@
 # ========================================================================
 
 use strict;
-use Test::More tests => 11;
+use Test::More tests => 12;
 use Time::HiRes;
 
 # 1
@@ -78,6 +78,22 @@ $data = $t->data;
 
 #11
 isa_ok($data, 'ARRAY', 'all tags data ref');
+
+# ------------------------------------------------------------------------
+# A tag of "0" is a tag like any other
+
+{
+    local $SIG{__WARN__} = sub { warn @_ unless $_[0] =~ /^Trials of / };
+
+    $t = Benchmark::Timer->new;
+    $t->start('0');
+    $t->start('a');
+    $t->stop('a');
+    $t->stop('0');
+
+    my @tags = grep { !ref } $t->data;
+    is_deeply([ \@tags, scalar @{$t->data('0')} ], [ ['0', 'a'], 1 ], 'Tag 0');
+}
 
 
 # ========================================================================

@@ -73,7 +73,7 @@ foreach(1 .. $N) {
     $t->stop;
 }
 my $bt = $t->result('noop');
-printf "Benchmark::Timer => %s\n", Benchmark::Timer::timestr($bt);
+printf "Benchmark::Timer => %s\n", Benchmark::Timer::_timestr($bt);
 
 my @interval = ();
 foreach(1 .. $N) {
@@ -82,7 +82,7 @@ foreach(1 .. $N) {
     push @interval, $elapsed;
 }
 my $interval = 0; $interval += $_ foreach @interval; $interval /= @interval;
-printf "Time::HiRes => %s\n", Benchmark::Timer::timestr($interval);
+printf "Time::HiRes => %s\n", Benchmark::Timer::_timestr($interval);
 
 exit 0;
 
