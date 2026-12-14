@@ -7,7 +7,7 @@ Revision history for Benchmark-Timer
     versions are within 1% of each other, or undecided at an optional time or
     trial limit. It gives a noisy version more trials than a steady one, reports
     differences that look real early, describes results in plain words
-    ("new takes 31% less time than old") and draws the versions'
+    ("new seems 6-12% slower than old", then "new is 9% slower than old") and draws the versions'
     confidence intervals as text bars.
 
 0.7301  2026-12-14

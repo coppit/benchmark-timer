@@ -31,7 +31,7 @@ use Benchmark::Timer::Compare qw(compare);
 my $comparison = compare({ old => \&old_version, new => \&new_version },
                          baseline => 'old');
 print $comparison->summary;
-# new takes 31% less time than old. Settled after 19 trials of new and 17 of old.
+# new is 31% faster than old (19 and 17 trials)
 ```
 
 ## Dependencies

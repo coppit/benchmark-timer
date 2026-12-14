@@ -133,8 +133,8 @@ sub count
   ok($big{'low'} < 0.7 && 0.7 < $big{'high'}, 'Its range contains the true ratio');
   ok($big->finished, 'The comparison finished');
   ok(!defined $big->next_label, 'next_label() returns undef once finished');
-  like($big->describe('new'), qr/^new takes \d+% less time than old\. Settled after/,
-    'It is described as less time');
+  like($big->describe('new'), qr/^new is \d+% faster than old$/,
+    'It is described as faster, without a range');
 
   my $small = run_compare({old => 1, new => 0.9}, {old => 0.1, new => 0.1}, baseline => 'old');
   my %small = $small->result('new');
@@ -152,7 +152,7 @@ sub count
 
   is($result{'state'}, 'same', 'Equal times settle as the same');
   ok($result{'low'} > 1 / 1.03 && $result{'high'} < 1.03, 'Their range is within 3%');
-  like($compare->describe('new'), qr/^new and old take the same time, within 3%\. Settled after/,
+  like($compare->describe('new'), qr/^new is the same as old, within 3%$/,
     'They are described as the same');
 }
 
@@ -166,7 +166,8 @@ sub count
 
   is($result{'state'}, 'inconclusive', 'A tiny difference with same_within 0 is inconclusive at max_trials');
   is($compare->{'trials'}, 100, 'It stopped at max_trials');
-  like($compare->describe('new'), qr/^Undecided after/, 'It is described as undecided');
+  like($compare->describe('new'), qr/^new may be .* than old \(gave up after \d+:\d\d\)$/,
+    'It is described as undecided');
   like($compare->summary, qr/^Ranges are 95% confidence intervals\.$/m, 'An undecided result explains its range');
 
   $compare = run_compare({old => 1, new => 1.002}, {old => 0.1, new => 0.1}, baseline => 'old',
@@ -209,14 +210,14 @@ sub count
   my %state = map { $_ => state_of($compare, $_) } 'fast', 'slow', 'same';
   is_deeply(\%state, {fast => 'different', slow => 'different', same => 'same'}, 'Each version settles on its own');
 
-  like($compare->describe('fast'), qr/^fast is 3\.\dx faster than base\. /, 'A big speedup is a factor');
-  like($compare->describe('slow'), qr/^slow is 2\.\dx slower than base\. /, 'A big slowdown is a factor');
+  like($compare->describe('fast'), qr/^fast is 3\.\dx faster than base$/, 'A big speedup is a factor');
+  like($compare->describe('slow'), qr/^slow is 2\.\dx slower than base$/, 'A big slowdown is a factor');
 
   my $summary = $compare->summary;
   is(scalar(() = $summary =~ /\n/g), 3, 'The summary has a line per settled version, and none about ranges');
 
   my $chart = $compare->chart(width => 40);
-  like($chart, qr/^base \(baseline\) +.*\*.*s\n/m, 'The chart has a bar for the baseline');
+  like($chart, qr/^base \(base\) +.*\*.*s n=\d+\n/m, 'The chart has a bar for the baseline');
   is(scalar(() = $chart =~ /\n/g), 4, 'The chart has a bar per version');
 }
 
@@ -256,9 +257,9 @@ sub count
 
 {
   my @cases = (
-    [0.7, 'new takes 30% less time than old'],
-    [0.95, 'new takes 5.0% less time than old'],
-    [1.12, 'new takes 12% more time than old'],
+    [0.7, 'new is 30% faster than old'],
+    [0.95, 'new is 5.0% faster than old'],
+    [1.12, 'new is 12% slower than old'],
     [0.3, 'new is 3.3x faster than old'],
     [2.3, 'new is 2.3x slower than old'],
   );
@@ -266,21 +267,21 @@ sub count
   foreach my $case (@cases)
   {
     my ($ratio, $expected) = @$case;
-    is(Benchmark::Timer::Compare::_difference_sentence('new', 'old', $ratio), $expected, $expected);
+    is(Benchmark::Timer::Compare::_difference_sentence('new', 'is', 'old', $ratio), $expected, $expected);
   }
 
   my @ranges = (
-    [0.996, 1.008, 'new takes between 0.4% less and 0.8% more time than old'],
-    [0.59, 0.88, 'new takes between 12% and 41% less time than old'],
-    [1.05, 1.2, 'new takes between 5.0% and 20% more time than old'],
-    [0.28, 0.32, 'new is between 3.1x and 3.6x faster than old'],
-    [2.2, 2.4, 'new is between 2.2x and 2.4x slower than old'],
+    [0.996, 1.008, 'new seems 0.4% faster to 0.8% slower than old'],
+    [0.59, 0.88, 'new seems 12-41% faster than old'],
+    [1.05, 1.2, 'new seems 5.0-20% slower than old'],
+    [0.28, 0.32, 'new seems 3.1-3.6x faster than old'],
+    [2.2, 2.4, 'new seems 2.2-2.4x slower than old'],
   );
 
   foreach my $case (@ranges)
   {
     my ($low, $high, $expected) = @$case;
-    is(Benchmark::Timer::Compare::_range_sentence('new', 'old', $low, $high), $expected, $expected);
+    is(Benchmark::Timer::Compare::_range_sentence('new', 'seems', 'old', $low, $high), $expected, $expected);
   }
 }
 

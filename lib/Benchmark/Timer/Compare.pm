@@ -296,7 +296,9 @@ sub summary
 
   foreach my $variant (@{$self->{'variants'}})
   {
-    $summary .= $self->describe($variant) . "\n";
+    my %result = $self->result($variant);
+
+    $summary .= sprintf("%s (%d and %d trials)\n", $self->describe($variant), @result{'trials', 'baseline_trials'});
   }
 
   # Only unsettled results give ranges
@@ -318,28 +320,19 @@ sub describe
   my $baseline = $self->{'baseline'};
   my $state = $result{'state'};
 
-  my $trials = sprintf("%d trial%s of %s and %d of %s", $result{'trials'}, $result{'trials'} == 1 ? '' : 's', $variant,
-                       $result{'baseline_trials'}, $baseline);
+  return "$variant vs $baseline: measuring" if !defined $result{'ratio'};
 
-  return "$variant vs $baseline: not enough trials yet ($trials)." if !defined $result{'ratio'};
+  # A settled result gives only the estimate, since its range is known to be narrow
+  return _difference_sentence($variant, 'is', $baseline, $result{'ratio'}) if $state eq 'different';
+  return "$variant is the same as $baseline, within $self->{'same_within'}%" if $state eq 'same';
 
-  # A settled result gives only the estimate: its range is known to be narrow
-  return _difference_sentence($variant, $baseline, $result{'ratio'}) . ". Settled after $trials."
-    if $state eq 'different';
+  # An open one gives the range so far, with a word for how sure it is
+  return _range_sentence($variant, 'seems', $baseline, @result{'low', 'high'}) if $state eq 'looks';
 
-  return "$variant and $baseline take the same time, within $self->{'same_within'}%. Settled after $trials."
-    if $state eq 'same';
+  my $range = _range_sentence($variant, 'may be', $baseline, @result{'low', 'high'});
 
-  my $range = _range_sentence($variant, $baseline, @result{'low', 'high'});
-
-  return sprintf("So far, %s looks %s: %s. Not settled after %s.", $variant, $result{'ratio'} < 1 ? 'faster' : 'slower',
-                 $range, $trials)
-    if $state eq 'looks';
-
-  return sprintf("Undecided after %s: %s. %s.", _clock($self->{'elapsed'}), $range, $trials)
-    if $state eq 'inconclusive';
-
-  return "So far, $range. Not settled after $trials.";
+  return sprintf("%s (gave up after %s)", $range, _clock($self->{'elapsed'})) if $state eq 'inconclusive';
+  return $range;
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -349,7 +342,7 @@ sub chart
   my $self = shift;
   my %args = @_;
 
-  my $width = exists $args{'width'} ? $args{'width'} : 50;
+  my $width = exists $args{'width'} ? $args{'width'} : 30;
   croak "argument width must be an integer of at least 10" unless defined $width && $width =~ /^\d+$/ && $width >= 10;
 
   my $alpha = (100 - BAR_CONFIDENCE) / 200;
@@ -376,7 +369,7 @@ sub chart
   my $name_width = 0;
   foreach my $label (@{$self->{'labels'}})
   {
-    my $name = $label eq $self->{'baseline'} ? "$label (baseline)" : $label;
+    my $name = $label eq $self->{'baseline'} ? "$label (base)" : $label;
     $name_width = length $name if length $name > $name_width;
   }
 
@@ -401,10 +394,10 @@ sub chart
     $line[$high] = ']';
     $line[$mean] = '*';
 
-    my $name = $label eq $self->{'baseline'} ? "$label (baseline)" : $label;
+    my $name = $label eq $self->{'baseline'} ? "$label (base)" : $label;
 
-    $chart .= sprintf("%-*s  %s  %s\n", $name_width, $name, join('', @line),
-                      _times(@{$bar{$label}}[0, 2]));
+    $chart .= sprintf("%-*s %s %s n=%d\n", $name_width, $name, join('', @line), _times(@{$bar{$label}}[0, 2]),
+                      $self->_count($label));
   }
 
   return $chart;
@@ -666,40 +659,49 @@ sub _interval
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Describes a ratio of times (variant / baseline) known to differ from 1
+# Describes a ratio of times (variant / baseline), such as "new is 12% faster than old", with $verb in place of "is"
 sub _difference_sentence
 {
-  my ($variant, $baseline, $ratio) = @_;
+  my ($variant, $verb, $baseline, $ratio) = @_;
 
-  return sprintf("%s is %sx faster than %s", $variant, _factor(1 / $ratio), $baseline) if $ratio <= 0.5;
-  return sprintf("%s takes %s%% less time than %s", $variant, _percent(1 - $ratio), $baseline) if $ratio < 1;
-  return sprintf("%s is %sx slower than %s", $variant, _factor($ratio), $baseline) if $ratio >= 2;
-  return sprintf("%s takes %s%% more time than %s", $variant, _percent($ratio - 1), $baseline);
+  return "$variant $verb " . _factor(1 / $ratio) . "x faster than $baseline" if $ratio <= 0.5;
+  return "$variant $verb " . _percent(1 - $ratio) . "% faster than $baseline" if $ratio < 1;
+  return "$variant $verb " . _factor($ratio) . "x slower than $baseline" if $ratio >= 2;
+  return "$variant $verb " . _percent($ratio - 1) . "% slower than $baseline";
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Describes a range of ratios of times (variant / baseline), which may include 1
+# Describes a range of ratios of times (variant / baseline), which may include 1, such as "new seems 6.1-12% slower
+# than old", with $verb in place of "seems"
 sub _range_sentence
 {
-  my ($variant, $baseline, $low, $high) = @_;
+  my ($variant, $verb, $baseline, $low, $high) = @_;
 
-  return sprintf("%s is between %sx and %sx faster than %s", $variant, _factor(1 / $high), _factor(1 / $low), $baseline)
-    if $high <= 0.5;
+  my $range;
 
-  return sprintf("%s is between %sx and %sx slower than %s", $variant, _factor($low), _factor($high), $baseline)
-    if $low >= 2;
+  if ($high <= 0.5)
+  {
+    $range = _factor(1 / $high) . '-' . _factor(1 / $low) . 'x faster';
+  }
+  elsif ($low >= 2)
+  {
+    $range = _factor($low) . '-' . _factor($high) . 'x slower';
+  }
+  elsif ($high < 1)
+  {
+    $range = _percent(1 - $high) . '-' . _percent(1 - $low) . '% faster';
+  }
+  elsif ($low > 1)
+  {
+    $range = _percent($low - 1) . '-' . _percent($high - 1) . '% slower';
+  }
+  else
+  {
+    $range = _percent(1 - $low) . '% faster to ' . _percent($high - 1) . '% slower';
+  }
 
-  return sprintf("%s takes between %s%% and %s%% less time than %s", $variant, _percent(1 - $high),
-                 _percent(1 - $low), $baseline)
-    if $high < 1;
-
-  return sprintf("%s takes between %s%% and %s%% more time than %s", $variant, _percent($low - 1),
-                 _percent($high - 1), $baseline)
-    if $low > 1;
-
-  return sprintf("%s takes between %s%% less and %s%% more time than %s", $variant, _percent(1 - $low),
-                 _percent($high - 1), $baseline);
+  return "$variant $verb $range than $baseline";
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -726,12 +728,29 @@ sub _factor
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Formats a range of times, such as "1.70-1.76s"
+# Formats a range of times in one unit, to three significant figures, such as "26.2-27.0ms"
 sub _times
 {
   my ($low, $high) = @_;
 
-  return Benchmark::Timer::_timestr($low > 0 ? $low : 0) . '-' . Benchmark::Timer::_timestr($high);
+  $low = 0 if $low < 0;
+
+  my ($scale, $unit) = $high >= 1 ? (1, 's') : $high >= 0.001 ? (1_000, 'ms') : $high >= 0.000001 ? (1_000_000, 'us')
+                     : (1_000_000_000, 'ns');
+
+  return _significant($low * $scale) . '-' . _significant($high * $scale) . $unit;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Formats a number to three significant figures, without an exponent
+sub _significant
+{
+  my $number = shift;
+
+  return sprintf('%.0f', $number) if $number >= 100;
+  return sprintf('%.1f', $number) if $number >= 10;
+  return sprintf('%.2f', $number);
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -791,7 +810,7 @@ Benchmark::Timer::Compare - Compare the speed of code until the difference is cl
   print $comparison->summary;
 
   # Prints, for example:
-  #   new takes 31% less time than old. Settled after 19 trials of new and 17 of old.
+  #   new is 31% faster than old (19 and 17 trials)
 
   # Time code where it runs, choosing the order of the trials yourself
   my $compare = Benchmark::Timer::Compare->new(
@@ -1002,28 +1021,37 @@ The ratio and range are undef until there are enough trials.
 
 =item $text = $compare->describe($variant);
 
-One sentence about the comparison of $variant with the baseline, such as
-"new takes 31% less time than old. Settled after 19 trials of new and 17 of
-old." A settled difference is given without its range, which is known to be
-narrow; an unsettled one gives the range so far, such as "So far, new looks
-faster: new takes between 12% and 41% less time than old." Differences of 2x
-or more are given as "3.1x faster" or "2.3x slower".
+A short sentence about the comparison of $variant with the baseline. Its
+verb says how sure it is:
+
+  new vs old: measuring                         (before minimum trials)
+  new may be 7.2% faster to 39% slower than old  (undecided)
+  new seems 6.1-12% slower than old             (looks)
+  new is 9.0% slower than old                   (different)
+  new is the same as old, within 1%             (same)
+  new may be 0.3-1.3% faster than old (gave up after 3:00)   (inconclusive)
+
+Percentages are of time: "12% faster" means it takes 12% less time.
+Differences of 2x or more are given as "3.1x faster" or "2.3x slower". A
+settled difference is given without its range, which is known to be narrow.
 
 =item $text = $compare->summary;
 
-C<describe()> for every variant, one per line, and, if any of them gives a
-range, a line saying how confident the ranges are.
+C<describe()> for every variant, one per line, with its trials and the
+baseline's, and, if any of them gives a range, a line saying how confident
+the ranges are.
 
 =item $text = $compare->chart( [width => $columns] );
 
 A bar for each version, showing its mean time (C<*>) and an 84% confidence
 interval of it (C<[--]>), on a common scale:
 
-  old (baseline)                       [--*--]   2.48-2.56s
-  new             [-*-]                          1.70-1.76s
+  old (base)                  [--*-] 2.48-2.56s n=17
+  new        [-*-]                   1.70-1.76s n=11
 
-Bars that don't overlap mean about 95% confidence that the two differ. The
-bars are C<width> columns wide at most, 50 by default.
+Each line ends with the interval and the number of trials kept. Bars that
+don't overlap mean about 95% confidence that the two differ. The bars are
+C<width> columns wide, 30 by default.
 
 =item $timer = $compare->timer;
 
