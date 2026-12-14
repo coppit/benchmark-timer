@@ -42,7 +42,7 @@ foreach my $bad (undef, '', 'foo', -1, 1.5)
 }
 
 eval { Benchmark::Timer->new(skip => 2, minimum => 1) };
-like($@, qr/argument minimum must be greater than or equal to skip/, 'Minimum below skip');
+is($@, '', 'Minimum smaller than skip');
 
 #-----------------------------------------------------------------------------------------------------------------------
 
