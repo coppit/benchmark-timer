@@ -298,11 +298,11 @@ sub summary
   {
     my %result = $self->result($variant);
 
-    $summary .= sprintf("%s (%d and %d trials)\n", $self->describe($variant), @result{'trials', 'baseline_trials'});
+    $summary .= sprintf("%s, after %d and %d trials\n", $self->describe($variant),
+                        @result{'trials', 'baseline_trials'});
   }
 
-  # Only unsettled results give ranges
-  my $ranges = grep { $self->{'results'}{$_}{'state'} !~ /^(?:different|same)$/ } @{$self->{'variants'}};
+  my $ranges = grep { defined $self->{'results'}{$_}{'ratio'} } @{$self->{'variants'}};
 
   $summary .= "Ranges are $self->{'confidence'}% confidence intervals.\n" if $ranges;
 
@@ -322,9 +322,12 @@ sub describe
 
   return "$variant vs $baseline: measuring" if !defined $result{'ratio'};
 
-  # A settled result gives only the estimate, since its range is known to be narrow
-  return _difference_sentence($variant, 'is', $baseline, $result{'ratio'}) if $state eq 'different';
-  return "$variant is the same as $baseline, within $self->{'same_within'}%" if $state eq 'same';
+  # A settled result leads with the estimate, and gives its range after it
+  return _difference_sentence($variant, 'is', $baseline, @result{'ratio', 'low', 'high'}) if $state eq 'different';
+
+  return sprintf("%s is the same as %s, within %s%% (%s)", $variant, $baseline, $self->{'same_within'},
+                 _range_text(@result{'low', 'high'}))
+    if $state eq 'same';
 
   # An open one gives the range so far, with a word for how sure it is
   return _range_sentence($variant, 'seems', $baseline, @result{'low', 'high'}) if $state eq 'looks';
@@ -659,15 +662,26 @@ sub _interval
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Describes a ratio of times (variant / baseline), such as "new is 12% faster than old", with $verb in place of "is"
+# Describes a ratio of times (variant / baseline) known to differ from 1, and its range, such as "new is 12% faster
+# than old (9.5-14%)", with $verb in place of "is"
 sub _difference_sentence
 {
-  my ($variant, $verb, $baseline, $ratio) = @_;
+  my ($variant, $verb, $baseline, $ratio, $low, $high) = @_;
 
-  return "$variant $verb " . _factor(1 / $ratio) . "x faster than $baseline" if $ratio <= 0.5;
-  return "$variant $verb " . _percent(1 - $ratio) . "% faster than $baseline" if $ratio < 1;
-  return "$variant $verb " . _factor($ratio) . "x slower than $baseline" if $ratio >= 2;
-  return "$variant $verb " . _percent($ratio - 1) . "% slower than $baseline";
+  return sprintf("%s %s %sx faster than %s (%s-%sx)", $variant, $verb, _factor(1 / $ratio), $baseline,
+                 _factor(1 / $high), _factor(1 / $low))
+    if $ratio <= 0.5;
+
+  return sprintf("%s %s %s%% faster than %s (%s-%s%%)", $variant, $verb, _percent(1 - $ratio), $baseline,
+                 _percent(1 - $high), _percent(1 - $low))
+    if $ratio < 1;
+
+  return sprintf("%s %s %sx slower than %s (%s-%sx)", $variant, $verb, _factor($ratio), $baseline, _factor($low),
+                 _factor($high))
+    if $ratio >= 2;
+
+  return sprintf("%s %s %s%% slower than %s (%s-%s%%)", $variant, $verb, _percent($ratio - 1), $baseline,
+                 _percent($low - 1), _percent($high - 1));
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -678,30 +692,21 @@ sub _range_sentence
 {
   my ($variant, $verb, $baseline, $low, $high) = @_;
 
-  my $range;
+  return "$variant $verb " . _range_text($low, $high) . " than $baseline";
+}
 
-  if ($high <= 0.5)
-  {
-    $range = _factor(1 / $high) . '-' . _factor(1 / $low) . 'x faster';
-  }
-  elsif ($low >= 2)
-  {
-    $range = _factor($low) . '-' . _factor($high) . 'x slower';
-  }
-  elsif ($high < 1)
-  {
-    $range = _percent(1 - $high) . '-' . _percent(1 - $low) . '% faster';
-  }
-  elsif ($low > 1)
-  {
-    $range = _percent($low - 1) . '-' . _percent($high - 1) . '% slower';
-  }
-  else
-  {
-    $range = _percent(1 - $low) . '% faster to ' . _percent($high - 1) . '% slower';
-  }
+#-----------------------------------------------------------------------------------------------------------------------
 
-  return "$variant $verb $range than $baseline";
+# Describes a range of ratios of times (variant / baseline), such as "6.1-12% slower" or "0.4% faster to 0.8% slower"
+sub _range_text
+{
+  my ($low, $high) = @_;
+
+  return _factor(1 / $high) . '-' . _factor(1 / $low) . 'x faster' if $high <= 0.5;
+  return _factor($low) . '-' . _factor($high) . 'x slower' if $low >= 2;
+  return _percent(1 - $high) . '-' . _percent(1 - $low) . '% faster' if $high < 1;
+  return _percent($low - 1) . '-' . _percent($high - 1) . '% slower' if $low > 1;
+  return _percent(1 - $low) . '% faster to ' . _percent($high - 1) . '% slower';
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -810,7 +815,8 @@ Benchmark::Timer::Compare - Compare the speed of code until the difference is cl
   print $comparison->summary;
 
   # Prints, for example:
-  #   new is 31% faster than old (19 and 17 trials)
+  #   new is 31% faster than old (27-35%), after 19 and 17 trials
+  #   Ranges are 95% confidence intervals.
 
   # Time code where it runs, choosing the order of the trials yourself
   my $compare = Benchmark::Timer::Compare->new(
@@ -1027,19 +1033,17 @@ verb says how sure it is:
   new vs old: measuring                         (before minimum trials)
   new may be 7.2% faster to 39% slower than old  (undecided)
   new seems 6.1-12% slower than old             (looks)
-  new is 9.0% slower than old                   (different)
-  new is the same as old, within 1%             (same)
+  new is 9.0% slower than old (7.6-10%)         (different)
+  new is the same as old, within 1% (0.3% faster to 0.5% slower)   (same)
   new may be 0.3-1.3% faster than old (gave up after 3:00)   (inconclusive)
 
 Percentages are of time: "12% faster" means it takes 12% less time.
-Differences of 2x or more are given as "3.1x faster" or "2.3x slower". A
-settled difference is given without its range, which is known to be narrow.
+Differences of 2x or more are given as "3.1x faster" or "2.3x slower".
 
 =item $text = $compare->summary;
 
 C<describe()> for every variant, one per line, with its trials and the
-baseline's, and, if any of them gives a range, a line saying how confident
-the ranges are.
+baseline's, and a line saying how confident the ranges are.
 
 =item $text = $compare->chart( [width => $columns] );
 

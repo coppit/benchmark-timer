@@ -133,8 +133,8 @@ sub count
   ok($big{'low'} < 0.7 && 0.7 < $big{'high'}, 'Its range contains the true ratio');
   ok($big->finished, 'The comparison finished');
   ok(!defined $big->next_label, 'next_label() returns undef once finished');
-  like($big->describe('new'), qr/^new is \d+% faster than old$/,
-    'It is described as faster, without a range');
+  like($big->describe('new'), qr/^new is \d+% faster than old \(\d+-\d+%\)$/,
+    'It is described as faster, with its range');
 
   my $small = run_compare({old => 1, new => 0.9}, {old => 0.1, new => 0.1}, baseline => 'old');
   my %small = $small->result('new');
@@ -152,7 +152,7 @@ sub count
 
   is($result{'state'}, 'same', 'Equal times settle as the same');
   ok($result{'low'} > 1 / 1.03 && $result{'high'} < 1.03, 'Their range is within 3%');
-  like($compare->describe('new'), qr/^new is the same as old, within 3%$/,
+  like($compare->describe('new'), qr/^new is the same as old, within 3% \(\d\.\d% faster to \d\.\d% slower\)$/,
     'They are described as the same');
 }
 
@@ -210,11 +210,13 @@ sub count
   my %state = map { $_ => state_of($compare, $_) } 'fast', 'slow', 'same';
   is_deeply(\%state, {fast => 'different', slow => 'different', same => 'same'}, 'Each version settles on its own');
 
-  like($compare->describe('fast'), qr/^fast is 3\.\dx faster than base$/, 'A big speedup is a factor');
-  like($compare->describe('slow'), qr/^slow is 2\.\dx slower than base$/, 'A big slowdown is a factor');
+  like($compare->describe('fast'), qr/^fast is 3\.\dx faster than base \(3\.\d-3\.\dx\)$/,
+    'A big speedup is a factor');
+  like($compare->describe('slow'), qr/^slow is 2\.\dx slower than base \(2\.\d-2\.\dx\)$/,
+    'A big slowdown is a factor');
 
   my $summary = $compare->summary;
-  is(scalar(() = $summary =~ /\n/g), 3, 'The summary has a line per settled version, and none about ranges');
+  is(scalar(() = $summary =~ /\n/g), 4, 'The summary has a line per version, and one about ranges');
 
   my $chart = $compare->chart(width => 40);
   like($chart, qr/^base \(base\) +.*\*.*s n=\d+\n/m, 'The chart has a bar for the baseline');
@@ -257,17 +259,17 @@ sub count
 
 {
   my @cases = (
-    [0.7, 'new is 30% faster than old'],
-    [0.95, 'new is 5.0% faster than old'],
-    [1.12, 'new is 12% slower than old'],
-    [0.3, 'new is 3.3x faster than old'],
-    [2.3, 'new is 2.3x slower than old'],
+    [0.7, 0.65, 0.75, 'new is 30% faster than old (25-35%)'],
+    [0.95, 0.94, 0.96, 'new is 5.0% faster than old (4.0-6.0%)'],
+    [1.12, 1.1, 1.14, 'new is 12% slower than old (10-14%)'],
+    [0.3, 0.28, 0.32, 'new is 3.3x faster than old (3.1-3.6x)'],
+    [2.3, 2.2, 2.4, 'new is 2.3x slower than old (2.2-2.4x)'],
   );
 
   foreach my $case (@cases)
   {
-    my ($ratio, $expected) = @$case;
-    is(Benchmark::Timer::Compare::_difference_sentence('new', 'is', 'old', $ratio), $expected, $expected);
+    my ($ratio, $low, $high, $expected) = @$case;
+    is(Benchmark::Timer::Compare::_difference_sentence('new', 'is', 'old', $ratio, $low, $high), $expected, $expected);
   }
 
   my @ranges = (
