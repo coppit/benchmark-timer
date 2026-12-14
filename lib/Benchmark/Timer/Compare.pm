@@ -387,9 +387,11 @@ sub chart
 
     my ($low, $mean, $high) = map { $column->($_) } @{$bar{$label}};
 
-    # Keep the brackets of a narrow bar visible on either side of its mean
-    $low = $mean - 1 if $low == $mean && $mean > 0;
-    $high = $mean + 1 if $high == $mean && $mean < $width - 1;
+    # Keep the brackets of a narrow bar visible on either side of its mean, nudging the mean off the edge if need be
+    $mean = 1 if $mean == 0;
+    $mean = $width - 2 if $mean == $width - 1;
+    $low = $mean - 1 if $low >= $mean;
+    $high = $mean + 1 if $high <= $mean;
 
     my @line = (' ') x $width;
     $line[$_] = '-' foreach $low .. $high;
