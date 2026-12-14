@@ -1,6 +1,6 @@
 Revision history for Benchmark-Timer
 
-0.7301  Not Released
+0.7301  2026-12-14
   - report() no longer shows whole times as "30.000s" on perls built with
     long doubles (https://github.com/coppit/benchmark-timer/issues/4)
   - Move the TODO item to a GitHub issue and remove the TODO file
