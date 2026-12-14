@@ -11,6 +11,8 @@ Revision history for Benchmark-Timer
     then "new is 9% slower than old (7.6-10%)") and draws the versions'
     confidence intervals as text bars. Each version can have its own batch
     size, and compare() can choose them (batch_size => 'auto').
+  - A confidence or error of '' or '.' no longer warns "isn't numeric"
+    before being rejected
 
 0.7301  2026-12-14
   - report() no longer shows whole times as "30.000s" on perls built with

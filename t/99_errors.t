@@ -49,12 +49,16 @@ is($@, '', 'Minimum smaller than skip');
 # Bad or unpaired confidence and error arguments are fatal, rather than leaving need_more_samples() asking for samples
 # forever
 
-foreach my $bad (undef, '', 'x', 0, 100, 150)
+foreach my $bad (undef, '', '.', 'x', 0, 100, 150)
 {
   foreach my $name ('confidence', 'error')
   {
+    my @warnings;
+    local $SIG{'__WARN__'} = sub { push @warnings, @_ };
+
     eval { Benchmark::Timer->new(confidence => 95, error => 2, $name => $bad) };
     like($@, qr/argument $name/, "Bad $name " . describe($bad));
+    is("@warnings", '', "No warning for bad $name " . describe($bad));
   }
 }
 

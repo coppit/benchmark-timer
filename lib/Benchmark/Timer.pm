@@ -400,7 +400,7 @@ sub _is_percentage
 {
   my $value = shift;
 
-  return (defined $value && $value =~ /^\d*\.?\d*$/ && $value > 0 && $value < 100) ? 1 : 0;
+  return (defined $value && $value =~ /^(?:\d+\.?\d*|\.\d+)$/ && $value > 0 && $value < 100) ? 1 : 0;
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
