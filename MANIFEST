@@ -13,6 +13,7 @@ t/01_basic.t
 t/02_skip.t
 t/04_reports.t
 t/05_measure_trim.t
+t/06_synopsis.t
 t/99_errors.t
 
 # Author tests

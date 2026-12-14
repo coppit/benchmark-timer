@@ -32,6 +32,7 @@ Revision history for Benchmark-Timer
   - Time wall time with the monotonic clock where the system has one, so
     changes to the system time don't distort it
   - Show times under a microsecond in nanoseconds in report()
+  - Test that the examples in the SYNOPSIS run
   - Modernize the tests, and drop the statistical test that slept for a
     second per trial, which t/05_measure_trim.t covers with a scripted clock
   - Remove announce.sample, a leftover from SourceForge announcements
