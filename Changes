@@ -7,6 +7,9 @@ Revision history for Benchmark-Timer
   - Document that the module never prints, and how to send its reports and
     warnings to a logger such as mod_perl's
     (https://github.com/coppit/benchmark-timer/issues/6)
+  - Restyle the code: 120-column lines, two-space indents, separator comments,
+    early returns, every object field set in reset(), and start() no longer
+    returns a meaningless value
 
 0.7300  2026-12-07
   - Add a "measure" option: measure => 'cpu' times the CPU used by the

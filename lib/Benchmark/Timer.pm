@@ -5,10 +5,22 @@ use strict;
 use warnings;
 
 use Carp;
-use Time::HiRes qw( gettimeofday tv_interval );
+use Time::HiRes qw(gettimeofday tv_interval);
 
 our $VERSION = '0.7300';
 
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Check the trials of a tag against the clock's resolution after this many
+use constant RESOLUTION_SAMPLES => 10;
+
+# Warn if the median trial is shorter than this many clock ticks, since rounding to the clock's resolution then
+# distorts it by more than about 1%
+use constant RESOLUTION_TICKS => 100;
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# A timer is an array, indexed by these fields. reset() describes each one.
 use constant BEFORE     => 0;
 use constant ELAPSED    => 1;
 use constant LASTTAG    => 2;
@@ -24,593 +36,579 @@ use constant TRIM       => 11;
 use constant CHECKED    => 12;
 use constant BATCH      => 13;
 
-# Check the trials of a tag against the clock's resolution after this many
-use constant RESOLUTION_SAMPLES => 10;
+#-----------------------------------------------------------------------------------------------------------------------
 
-# Warn if the median trial is shorter than this many clock ticks, since
-# rounding to the clock's resolution then distorts it by more than about 1%
-use constant RESOLUTION_TICKS => 100;
+sub new
+{
+  my $class = shift;
 
-# ------------------------------------------------------------------------
-# Constructor
+  my $self = bless [], $class;
 
-sub new {
-    my $class = shift;
-    my $self = [];
-    bless $self, $class;
-    return $self->reset(@_);
+  return $self->reset(@_);
 }
 
+#-----------------------------------------------------------------------------------------------------------------------
 
-# ------------------------------------------------------------------------
-# Public methods
+sub reset
+{
+  my $self = shift;
+  my %args = @_;
 
-sub reset {
-    my $self = shift;
-    my %args = @_;
+  $self->[BEFORE] = {};         # Start times of each tag's trials
+  $self->[ELAPSED] = {};        # Elapsed seconds of each tag's trials
+  $self->[LASTTAG] = undef;     # The tag of the last start()
+  $self->[TAGS] = [];           # The tags, in the order first seen
+  $self->[SKIP] = 0;            # How many trials of each tag to skip
+  $self->[MINIMUM] = 1;         # The minimum number of trials to run
+  $self->[SKIPCOUNT] = {};      # How many trials of each tag are left to skip, plus one while skipping
+  $self->[CONFIDENCE] = undef;  # Confidence percentage, or undef for no statistics
+  $self->[ERROR] = undef;       # Allowable error percentage
+  $self->[STAT] = {};           # Statistics::PointEstimation object of each tag
+  $self->[MEASURE] = 'wall';    # What to measure: 'wall' or 'cpu'
+  $self->[TRIM] = 0;            # Fraction of the trials trimmed from each end
+  $self->[CHECKED] = {};        # Tags checked against the clock's resolution
+  $self->[BATCH] = 1;           # Iterations timed by each trial
 
-    $self->[BEFORE] = {};          # start time storage
-    $self->[ELAPSED] = {};         # elapsed fractional seconds
-    $self->[LASTTAG] = undef;      # what the last tag was
-    $self->[TAGS] = [];            # keep list of tags in order seen
-    $self->[SKIP] = 0;             # how many samples to skip
-    $self->[MINIMUM] = 1;          # the minimum number of trails to run
-    $self->[SKIPCOUNT] = {};       # trial skip storage
-    delete $self->[CONFIDENCE];    # confidence factor
-    delete $self->[ERROR];         # allowable error
-    delete $self->[STAT];          # stat objects for each tag
-    $self->[MEASURE] = 'wall';     # what to measure: 'wall' or 'cpu'
-    $self->[TRIM] = 0;             # fraction trimmed from each end
-    $self->[CHECKED] = {};         # tags checked against the resolution
-    $self->[BATCH] = 1;            # iterations timed by each trial
+  if (exists $args{'skip'})
+  {
+    croak "argument skip must be a non-negative integer"
+      unless defined $args{'skip'} && $args{'skip'} !~ /\D/ && int $args{'skip'} == $args{'skip'};
 
-    if(exists $args{skip}) {
-        croak 'argument skip must be a non-negative integer'
-            unless defined $args{skip}
-               and $args{skip} !~ /\D/
-               and int $args{skip} == $args{skip};
-        $self->[SKIP] = $args{skip};
-        delete $args{skip};
-    }
+    $self->[SKIP] = delete $args{'skip'};
+  }
 
-    if(exists $args{minimum}) {
-        croak 'argument minimum must be a non-negative integer'
-            unless defined $args{minimum}
-               and $args{minimum} !~ /\D/
-               and int $args{minimum} == $args{minimum};
-        croak 'argument minimum must greater than or equal to skip'
-            unless defined $args{minimum}
-               and $args{minimum} >= $self->[SKIP];
-        $self->[MINIMUM] = $args{minimum};
-        delete $args{minimum};
-    }
+  if (exists $args{'minimum'})
+  {
+    croak "argument minimum must be a non-negative integer"
+      unless defined $args{'minimum'} && $args{'minimum'} !~ /\D/ && int $args{'minimum'} == $args{'minimum'};
+    croak "argument minimum must greater than or equal to skip" unless $args{'minimum'} >= $self->[SKIP];
 
-    if(exists $args{measure}) {
-        croak q{argument measure must be 'wall' or 'cpu'}
-            unless defined $args{measure}
-               and $args{measure} =~ /^(?:wall|cpu)$/;
-        $self->[MEASURE] = $args{measure};
-        delete $args{measure};
-    }
+    $self->[MINIMUM] = delete $args{'minimum'};
+  }
 
-    if(exists $args{batch_size}) {
-        croak 'argument batch_size must be a positive integer'
-            unless defined $args{batch_size}
-               and $args{batch_size} =~ /^\d+$/
-               and $args{batch_size} > 0;
-        $self->[BATCH] = $args{batch_size};
-        delete $args{batch_size};
-    }
+  if (exists $args{'measure'})
+  {
+    croak "argument measure must be 'wall' or 'cpu'"
+      unless defined $args{'measure'} && $args{'measure'} =~ /^(?:wall|cpu)$/;
 
-    if(exists $args{trim}) {
-        croak 'argument trim must be a number from 0 up to (but not including) 0.5'
-            unless defined $args{trim}
-               and $args{trim} =~ /^(?:\d+\.?\d*|\.\d+)$/
-               and $args{trim} < 0.5;
-        $self->[TRIM] = $args{trim};
-        delete $args{trim};
-    }
+    $self->[MEASURE] = delete $args{'measure'};
+  }
 
-    my $confidence_is_valid = 
-        (defined $args{confidence}
-           and $args{confidence} =~ /^\d*\.?\d*$/
-           and $args{confidence} > 0
-           and $args{confidence} < 100);
+  if (exists $args{'batch_size'})
+  {
+    croak "argument batch_size must be a positive integer"
+      unless defined $args{'batch_size'} && $args{'batch_size'} =~ /^\d+$/ && $args{'batch_size'} > 0;
 
-    my $error_is_valid = 
-        (defined $args{error}
-           and $args{error} =~ /^\d*\.?\d*$/
-           and $args{error} > 0
-           and $args{error} < 100);
+    $self->[BATCH] = delete $args{'batch_size'};
+  }
 
-    if ($confidence_is_valid && !$error_is_valid ||
-        !$confidence_is_valid && $error_is_valid)
+  if (exists $args{'trim'})
+  {
+    croak "argument trim must be a number from 0 up to (but not including) 0.5"
+      unless defined $args{'trim'} && $args{'trim'} =~ /^(?:\d+\.?\d*|\.\d+)$/ && $args{'trim'} < 0.5;
+
+    $self->[TRIM] = delete $args{'trim'};
+  }
+
+  my $confidence_is_valid = _is_percentage($args{'confidence'});
+  my $error_is_valid = _is_percentage($args{'error'});
+
+  if ($confidence_is_valid != $error_is_valid)
+  {
+    carp "you must specify both confidence and error";
+  }
+  elsif ($confidence_is_valid)
+  {
+    $self->[CONFIDENCE] = delete $args{'confidence'};
+    $self->[ERROR] = delete $args{'error'};
+
+    # Load the statistics modules only when they're needed, since they're optional
+    croak "Could not load the Statistics::PointEstimation module" unless eval { require Statistics::PointEstimation };
+
+    # Statistics::PointEstimation depends on it, so it is there too
+    croak "Could not load the Statistics::Distributions module"
+      if $self->[TRIM] && !eval { require Statistics::Distributions };
+  }
+
+  carp "skipping unknown arguments" if %args;
+
+  return $self;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Read the clock as late as possible, so that as little of start() as possible is timed
+sub start
+{
+  my $self = shift;
+  my $tag = shift || $self->[LASTTAG] || '_default';
+
+  $self->[LASTTAG] = $tag;
+
+  if (!exists $self->[SKIPCOUNT]{$tag})
+  {
+    push @{$self->[TAGS]}, $tag;
+    $self->[SKIPCOUNT]{$tag} = $self->[SKIP] + 1;
+  }
+
+  if ($self->[SKIPCOUNT]{$tag} > 1)
+  {
+    $self->[SKIPCOUNT]{$tag}--;
+    return;
+  }
+
+  $self->[SKIPCOUNT]{$tag} = 0;
+  push @{$self->[BEFORE]{$tag}}, $self->[MEASURE] eq 'cpu' ? _cpu_time() : [gettimeofday];
+
+  return;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub stop
+{
+  my $self = shift;
+
+  # Read the clock first, so that as little of stop() as possible is timed
+  my $after = $self->[MEASURE] eq 'cpu' ? _cpu_time() : [gettimeofday];
+
+  my $tag = shift || $self->[LASTTAG] || '_default';
+
+  croak "must call \$t->start(\$tag) before \$t->stop(\$tag)" unless exists $self->[SKIPCOUNT]{$tag};
+
+  return if $self->[SKIPCOUNT]{$tag} > 0;
+
+  my $i = exists $self->[ELAPSED]{$tag} ? scalar @{$self->[ELAPSED]{$tag}} : 0;
+  my $before = $self->[BEFORE]{$tag}[$i];
+
+  croak "timer out of sync" unless defined $before;
+
+  if (defined $self->[CONFIDENCE] && !defined $self->[STAT]{$tag})
+  {
+    $self->[STAT]{$tag} = Statistics::PointEstimation->new;
+    $self->[STAT]{$tag}->set_significance($self->[CONFIDENCE]);
+  }
+
+  my $elapsed = ref $before ? tv_interval($before, $after) : $after - $before;
+  $elapsed /= $self->[BATCH] if $self->[BATCH] > 1;
+
+  push @{$self->[ELAPSED]{$tag}}, $elapsed;
+
+  $self->[STAT]{$tag}->add_data($elapsed) if defined $self->[STAT]{$tag};
+
+  $self->_check_resolution($tag) if $i + 1 == RESOLUTION_SAMPLES;
+
+  return $elapsed;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub need_more_samples
+{
+  my $self = shift;
+  my $tag = shift || $self->[LASTTAG] || '_default';
+
+  carp "You must set the confidence and error in order to use need_more_samples" unless defined $self->[CONFIDENCE];
+
+  # In case this function is called before any trials are run
+  return 1 if !defined $self->[STAT]{$tag} || $self->[STAT]{$tag}->count < $self->[MINIMUM];
+
+  my ($mean, $delta) = $self->_estimate($tag);
+
+  # Too few samples (after trimming) to estimate the error
+  return 1 unless defined $delta;
+
+  # Every sample was the same, e.g. below the clock's resolution
+  return 0 if $delta == 0;
+
+  return 1 if $mean <= 0;
+
+  return $delta / $mean * 100 > $self->[ERROR];
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub any_need_more_samples
+{
+  my $self = shift;
+  my @tags = @_ ? @_ : @{$self->[TAGS]};
+
+  return 1 unless @tags;
+
+  foreach my $tag (@tags)
+  {
+    return 1 if $self->need_more_samples($tag);
+  }
+
+  return 0;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub report
+{
+  my $self = shift;
+  my $tag = shift || $self->[LASTTAG] || '_default';
+
+  if (!exists $self->[ELAPSED]{$tag})
+  {
+    carp "tag $tag still running";
+    return;
+  }
+
+  return $self->_report($tag);
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub reports
+{
+  my $self = shift;
+
+  if (wantarray)
+  {
+    my @reports;
+
+    foreach my $tag (@{$self->[TAGS]})
     {
-        carp 'you must specify both confidence and error'
+      push @reports, $tag;
+      push @reports, $self->report($tag);
     }
-    elsif ($confidence_is_valid && $error_is_valid)
+
+    return @reports;
+  }
+
+  my $report = '';
+
+  foreach my $tag (@{$self->[TAGS]})
+  {
+    $report .= $self->report($tag);
+  }
+
+  return $report;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub _report
+{
+  my $self = shift;
+  my $tag = shift;
+
+  return "Tag $tag is still running or has not completed its skipped runs, skipping\n"
+    unless exists $self->[ELAPSED]{$tag};
+
+  $self->_check_resolution($tag);
+
+  my @times = @{$self->[ELAPSED]{$tag}};
+  my $n = scalar @times;
+
+  my $total = 0;
+  $total += $_ foreach @times;
+
+  my $batch = $self->[BATCH];
+
+  my $report = sprintf("%s of %s (%s total)",
+                       $n == 1 ? '1 trial' : "$n trials",
+                       $batch > 1 ? "$batch iterations of $tag" : $tag,
+                       _timestr($total * $batch));
+
+  if ($n > 1 || $batch > 1)
+  {
+    $report .= sprintf(", %s/%s", _timestr($self->result($tag)), $batch > 1 ? 'iteration' : 'trial');
+    $report .= sprintf(" (%s%% trimmed mean)", $self->[TRIM] * 100) if $self->[TRIM] && $n > 1;
+  }
+
+  $report .= "\n";
+
+  if (defined $self->[STAT]{$tag})
+  {
+    my (undef, $delta) = $self->_estimate($tag);
+    $delta = 0 unless defined $delta;
+
+    $report .= sprintf("Error: +/- %.5f with %s confidence\n", $delta, $self->[CONFIDENCE]);
+  }
+
+  return $report;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub result
+{
+  my $self = shift;
+  my $tag = shift || $self->[LASTTAG] || '_default';
+
+  if (!exists $self->[ELAPSED]{$tag})
+  {
+    carp "tag $tag still running";
+    return;
+  }
+
+  return (_trimmed_stats($self->[ELAPSED]{$tag}, $self->[TRIM]))[0];
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub results
+{
+  my $self = shift;
+
+  my @results;
+
+  foreach my $tag (@{$self->[TAGS]})
+  {
+    push @results, $tag;
+    push @results, $self->result($tag);
+  }
+
+  return wantarray ? @results : \@results;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub data
+{
+  my $self = shift;
+  my $tag = shift;
+
+  my @results;
+
+  if ($tag)
+  {
+    @results = @{$self->[ELAPSED]{$tag}} if exists $self->[ELAPSED]{$tag};
+  }
+  else
+  {
+    @results = map { ($_ => $self->[ELAPSED]{$_} || []) } @{$self->[TAGS]};
+  }
+
+  return wantarray ? @results : \@results;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# True if $value is a number greater than 0 and less than 100
+sub _is_percentage
+{
+  my $value = shift;
+
+  return (defined $value && $value =~ /^\d*\.?\d*$/ && $value > 0 && $value < 100) ? 1 : 0;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The CPU time (user and system) used so far by this process and by the child processes it has waited for. The tests
+# replace this sub to script the clock.
+sub _cpu_time
+{
+  return _cpu_seconds();
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The CPU clock itself, kept apart from _cpu_time() so that the tests can replace _cpu_time() without affecting
+# _clock_resolution()
+sub _cpu_seconds
+{
+  my ($user, $system, $child_user, $child_system) = times;
+
+  return $user + $system + $child_user + $child_system;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+{
+  # The resolution of each clock, measured once per process
+  my %resolution;
+
+  # The smallest step, in seconds, of the clock used for $measure ('wall' or 'cpu'), found by reading the clock until
+  # it changes. Returns 0 if the clock doesn't move.
+  sub _clock_resolution
+  {
+    my $measure = shift;
+
+    return $resolution{$measure} if exists $resolution{$measure};
+
+    # Don't spin forever on a clock that never moves
+    my $deadline = time + 2;
+    my $step = 0;
+
+    if ($measure eq 'cpu')
     {
-        $self->[CONFIDENCE] = $args{confidence};
-        delete $args{confidence};
+      my $start = _cpu_seconds();
+      my $next;
 
-        $self->[ERROR] = $args{error};
-        delete $args{error};
+      do { $next = _cpu_seconds() } while $next == $start && time < $deadline;
 
-        # Demand load the module we need. We could just
-        # require people to install it...
-        croak 'Could not load the Statistics::PointEstimation module'
-          unless eval {require Statistics::PointEstimation};
-
-        # Statistics::PointEstimation depends on it, so it is there too
-        croak 'Could not load the Statistics::Distributions module'
-          if $self->[TRIM] && !eval {require Statistics::Distributions};
-    }
-
-    if(%args) {
-        carp 'skipping unknown arguments';
-    }
-
-    return $self;
-}
-
-
-# In this routine we try hard to make the [ gettimeofday ] take place
-# as late as possible to minimize Heisenberg problems. :)
-
-sub start {
-    my $self = shift;
-    my $tag = shift || $self->[LASTTAG] || '_default';
-    $self->[LASTTAG] = $tag;
-    if(exists $self->[SKIPCOUNT]->{$tag}) {
-        if($self->[SKIPCOUNT]->{$tag} > 1) {
-            $self->[SKIPCOUNT]->{$tag}--;
-        } else {
-            $self->[SKIPCOUNT]->{$tag} = 0;
-            push @{$self->[BEFORE]->{$tag}},
-              $self->[MEASURE] eq 'cpu' ? _cpu_time() : [ gettimeofday ];
-        }
-    } else {
-        push @{$self->[TAGS]}, $tag;
-        $self->[SKIPCOUNT]->{$tag} = $self->[SKIP] + 1;
-        if($self->[SKIPCOUNT]->{$tag} > 1) {
-            $self->[SKIPCOUNT]->{$tag}--;
-        } else {
-            $self->[SKIPCOUNT]->{$tag} = 0;
-            $self->[BEFORE]->{$tag} =
-              [ $self->[MEASURE] eq 'cpu' ? _cpu_time() : [ gettimeofday ] ];
-        }
-    }
-}
-
-
-sub stop {
-    my $self = shift;
-    my $after = $self->[MEASURE] eq 'cpu' ?    # minimize overhead
-      _cpu_time() : [ gettimeofday ];
-    my $tag = shift || $self->[LASTTAG] || '_default';
-
-    croak 'must call $t->start($tag) before $t->stop($tag)'
-        unless exists $self->[SKIPCOUNT]->{$tag};
-
-    return if $self->[SKIPCOUNT]->{$tag} > 0;
-
-    my $i = exists $self->[ELAPSED]->{$tag} ?
-        scalar @{$self->[ELAPSED]->{$tag}} : 0;
-    my $before = $self->[BEFORE]->{$tag}->[$i];
-    croak 'timer out of sync' unless defined $before;
-
-    # Create a stats object if we need to
-    if (defined $self->[CONFIDENCE] && !defined $self->[STAT]->{$tag})
-    {
-      $self->[STAT]->{$tag} = Statistics::PointEstimation->new;
-      $self->[STAT]->{$tag}->set_significance($self->[CONFIDENCE]);
-    }
-
-    my $elapsed = ref $before ? tv_interval($before, $after) : $after - $before;
-    $elapsed /= $self->[BATCH] if $self->[BATCH] > 1;
-
-    if($i > 0) {
-        push @{$self->[ELAPSED]->{$tag}}, $elapsed;
-    } else {
-        $self->[ELAPSED]->{$tag} = [ $elapsed ];
-    }
-
-    $self->[STAT]->{$tag}->add_data($elapsed)
-      if defined $self->[STAT]->{$tag};
-
-    $self->_check_resolution($tag) if $i + 1 == RESOLUTION_SAMPLES;
-
-    return $elapsed;
-}
-
-
-sub need_more_samples {
-    my $self = shift;
-    my $tag = shift || $self->[LASTTAG] || '_default';
-
-    carp 'You must set the confidence and error in order to use need_more_samples'
-      unless defined $self->[CONFIDENCE];
-
-    # In case this function is called before any trials are run
-    return 1
-      if !defined $self->[STAT]->{$tag} ||
-      $self->[STAT]->{$tag}->count < $self->[MINIMUM];
-
-    my ($mean, $delta) = $self->_estimate($tag);
-
-    # Too few samples (after trimming) to estimate the error
-    return 1 unless defined $delta;
-
-    # Every sample was the same, e.g. below the clock's resolution
-    return 0 if $delta == 0;
-
-    return 1 if $mean <= 0;
-
-    return $delta / $mean * 100 > $self->[ERROR];
-}
-
-
-sub any_need_more_samples {
-    my $self = shift;
-    my @tags = @_ ? @_ : @{$self->[TAGS]};
-
-    return 1 unless @tags;
-
-    foreach my $tag (@tags) {
-        return 1 if $self->need_more_samples($tag);
-    }
-
-    return 0;
-}
-
-
-sub report {
-    my $self = shift;
-    my $tag = shift || $self->[LASTTAG] || '_default';
-
-    unless(exists $self->[ELAPSED]->{$tag}) {
-        carp join ' ', 'tag', $tag, 'still running';
-        return;
-    }
-
-    return $self->_report($tag);
-}
-
-
-
-sub reports {
-    my $self = shift;
-
-    if (wantarray)
-    {
-      my @reports;
-
-      foreach my $tag (@{$self->[TAGS]}) {
-          push @reports, $tag;
-          push @reports, $self->report($tag);
-      }
-
-      return @reports;
+      $step = $next - $start;
     }
     else
     {
-      my $report = '';
+      # A fine clock can move more than one step while it is read, so take the smallest of several steps
+      foreach (1 .. 10)
+      {
+        my $start = [gettimeofday];
+        my $next;
 
-      foreach my $tag (@{$self->[TAGS]}) {
-        $report .= $self->report($tag);
+        do { $next = [gettimeofday] }
+          while $next->[0] == $start->[0] && $next->[1] == $start->[1] && time < $deadline;
+
+        my $this_step = tv_interval($start, $next);
+        $step = $this_step if $this_step > 0 && ($step == 0 || $this_step < $step);
       }
-
-      return $report;
-    }
-}
-
-
-sub _report {
-    my $self = shift;
-    my $tag = shift;
-
-    unless(exists $self->[ELAPSED]->{$tag}) {
-      return "Tag $tag is still running or has not completed its skipped runs, skipping\n";
     }
 
-    $self->_check_resolution($tag);
+    return $step unless $step > 0;
 
-    my $report = '';
-
-    my @times = @{$self->[ELAPSED]->{$tag}};
-    my $n = scalar @times;
-    my $total = 0; $total += $_ foreach @times;
-
-    my $batch = $self->[BATCH];
-
-    $report .= sprintf '%s of %s (%s total)',
-      $n == 1 ? '1 trial' : "$n trials",
-      $batch > 1 ? "$batch iterations of $tag" : $tag,
-      _timestr($total * $batch);
-
-    if ($n > 1 || $batch > 1)
-    {
-      $report .= sprintf ', %s/%s', _timestr($self->result($tag)),
-        $batch > 1 ? 'iteration' : 'trial';
-
-      $report .= sprintf ' (%s%% trimmed mean)', $self->[TRIM] * 100
-        if $self->[TRIM] && $n > 1;
-    }
-
-    $report .= "\n";
-
-    if (defined $self->[STAT]->{$tag})
-    {
-      my (undef, $delta) = $self->_estimate($tag);
-      $delta = 0 unless defined $delta;
-
-      $report .= sprintf "Error: +/- \%.5f with \%s confidence\n",
-        $delta, $self->[CONFIDENCE];
-    }
-
-    return $report;
+    return $resolution{$measure} = $step;
+  }
 }
 
+#-----------------------------------------------------------------------------------------------------------------------
 
-
-sub result {
-    my $self = shift;
-    my $tag = shift || $self->[LASTTAG] || '_default';
-    unless(exists $self->[ELAPSED]->{$tag}) {
-        carp join ' ', 'tag', $tag, 'still running';
-        return;
-    }
-    return (_trimmed_stats($self->[ELAPSED]->{$tag}, $self->[TRIM]))[0];
-}
-
-
-sub results {
-    my $self = shift;
-    my @results;
-    foreach my $tag (@{$self->[TAGS]}) {
-        push @results, $tag;
-        push @results, $self->result($tag);
-    }
-    return wantarray ? @results : \@results;
-}
-
-
-
-sub data {
-    my $self = shift;
-    my $tag = shift;
-    my @results;
-    if($tag) {
-        if(exists $self->[ELAPSED]->{$tag}) {
-            @results = @{$self->[ELAPSED]->{$tag}};
-        } else {
-            @results = ();
-        }
-    } else {
-        @results = map { ( $_ => $self->[ELAPSED]->{$_} || [] ) }
-                          @{$self->[TAGS]};
-    }
-    return wantarray ? @results : \@results;
-}
-
-
-# ------------------------------------------------------------------------
-# Internal utility subroutines
-
-# _cpu_time() returns the CPU time (user and system) used so far by this
-# process and by the child processes it has waited for.
-
-sub _cpu_time {
-    return _cpu_seconds();
-}
-
-# The clock itself, kept apart from _cpu_time() so that the tests can replace
-# _cpu_time() without affecting _clock_resolution().
-
-sub _cpu_seconds {
-    my ($user, $system, $child_user, $child_system) = times;
-    return $user + $system + $child_user + $child_system;
-}
-
-
-# _clock_resolution($measure) returns the smallest step, in seconds, of the
-# clock used for $measure ('wall' or 'cpu'), found by reading the clock until
-# it changes. The answer is cached, so the clock is read only once per
-# process.
-
+# Warn, once per tag, if the median trial of $tag is only a few ticks of the clock long, since rounding to the clock's
+# resolution then distorts the results
+sub _check_resolution
 {
-    my %resolution;
+  my $self = shift;
+  my $tag = shift;
 
-    sub _clock_resolution {
-        my $measure = shift;
+  return if $self->[CHECKED]{$tag};
+  $self->[CHECKED]{$tag} = 1;
 
-        return $resolution{$measure} if exists $resolution{$measure};
+  my @sorted = sort { $a <=> $b } @{$self->[ELAPSED]{$tag}};
+  my $median = $sorted[$#sorted / 2];
 
-        # Don't spin forever on a clock that never moves
-        my $deadline = time + 2;
-        my $step = 0;
+  my $resolution = _clock_resolution($self->[MEASURE]);
+  return unless $resolution > 0;
 
-        if ($measure eq 'cpu') {
-            my $start = _cpu_seconds();
-            my $next;
-            do { $next = _cpu_seconds() }
-              while $next == $start && time < $deadline;
-            $step = $next - $start;
-        } else {
-            # A fine clock can move more than one step while it is read, so
-            # take the smallest of several steps
-            foreach (1 .. 10) {
-                my $start = [ gettimeofday ];
-                my $next;
-                do { $next = [ gettimeofday ] }
-                  while $next->[0] == $start->[0] && $next->[1] == $start->[1]
-                    && time < $deadline;
-                my $this_step = tv_interval($start, $next);
-                $step = $this_step if $this_step > 0
-                  && ($step == 0 || $this_step < $step);
-            }
-        }
+  # Compare the whole trial, not the time per iteration, with the clock. Allow for floating point error in the
+  # division.
+  my $ticks = $median * $self->[BATCH] / $resolution;
+  return if $ticks >= RESOLUTION_TICKS * (1 - 1e-9);
 
-        return $step unless $step > 0;
+  my $tick = $resolution >= 0.001 ? sprintf("%gms", $resolution * 1_000) : sprintf("%gus", $resolution * 1_000_000);
 
-        return $resolution{$measure} = $step;
-    }
+  carp sprintf("Trials of %s are shorter than %d ticks of the %s clock (%s per tick), so rounding can distort the "
+                 . "results. Run the code several times between start() and stop(), and pass the number of times as "
+                 . "batch_size to new()",
+               $tag, RESOLUTION_TICKS, $self->[MEASURE], $tick);
+
+  return;
 }
 
+#-----------------------------------------------------------------------------------------------------------------------
 
-# _check_resolution($tag) warns, once per tag, if the median trial of $tag is
-# only a few ticks of the clock long, since rounding to the clock's
-# resolution then distorts the results.
+# Returns the mean of the samples for $tag and the half-width of its confidence interval. The half-width is undef if
+# there are too few samples to compute it.
+sub _estimate
+{
+  my $self = shift;
+  my $tag = shift;
 
-sub _check_resolution {
-    my $self = shift;
-    my $tag = shift;
+  if (!$self->[TRIM])
+  {
+    my $stat = $self->[STAT]{$tag};
+    return ($stat->mean, $stat->delta);
+  }
 
-    return if $self->[CHECKED]->{$tag};
-    $self->[CHECKED]->{$tag} = 1;
+  my ($mean, $standard_error, $df) = _trimmed_stats($self->[ELAPSED]{$tag}, $self->[TRIM]);
 
-    my @sorted = sort { $a <=> $b } @{$self->[ELAPSED]->{$tag}};
-    my $median = $sorted[$#sorted / 2];
+  return ($mean, undef) unless defined $standard_error;
 
-    my $resolution = _clock_resolution($self->[MEASURE]);
-    return unless $resolution > 0;
+  my $alpha = (100 - $self->[CONFIDENCE]) / 200;
+  my $t_value = abs Statistics::Distributions::tdistr($df, $alpha);
 
-    # Compare the whole trial, not the time per iteration, with the clock
-    my $ticks = $median * $self->[BATCH] / $resolution;
-    # Allow for floating point error in the division
-    return if $ticks >= RESOLUTION_TICKS * (1 - 1e-9);
-
-    my $tick = $resolution >= 0.001 ?
-      sprintf('%gms', $resolution * 1_000) :
-      sprintf('%gus', $resolution * 1_000_000);
-
-    carp sprintf 'Trials of %s are shorter than %d ticks of the %s clock '
-      . '(%s per tick), so rounding can distort the results. Run the code '
-      . 'several times between start() and stop(), and pass the number of '
-      . 'times as batch_size to new()',
-      $tag, RESOLUTION_TICKS, $self->[MEASURE], $tick;
+  return ($mean, $t_value * $standard_error);
 }
 
+#-----------------------------------------------------------------------------------------------------------------------
 
-# _estimate($tag) returns the mean of the samples for $tag and the half-width
-# of its confidence interval. The half-width is undef if there are too few
-# samples to compute it.
+# Drops the fraction $trim of the samples from each end and returns the mean of the rest, the standard error of that
+# trimmed mean and its degrees of freedom (Tukey and McLaughlin's estimate, from the winsorized variance). The standard
+# error and degrees of freedom are undef if fewer than two samples remain.
+sub _trimmed_stats
+{
+  my ($samples, $trim) = @_;
 
-sub _estimate {
-    my $self = shift;
-    my $tag = shift;
+  my $n = @$samples;
+  my $g = int($trim * $n);
+  my @sorted = $g ? sort { $a <=> $b } @$samples : @$samples;
+  my $h = $n - 2 * $g;
 
-    unless ($self->[TRIM]) {
-        my $stat = $self->[STAT]->{$tag};
-        return ($stat->mean, $stat->delta);
-    }
+  my $total = 0;
+  $total += $_ foreach @sorted[$g .. $n - $g - 1];
+  my $mean = $total / $h;
 
-    my ($mean, $standard_error, $df) =
-      _trimmed_stats($self->[ELAPSED]->{$tag}, $self->[TRIM]);
+  return ($mean) if $h < 2;
 
-    return ($mean, undef) unless defined $standard_error;
+  # Winsorize: replace the trimmed samples with the nearest kept ones
+  my @winsorized = (($sorted[$g]) x $g, @sorted[$g .. $n - $g - 1], ($sorted[$n - $g - 1]) x $g);
 
-    my $alpha = (100 - $self->[CONFIDENCE]) / 200;
-    my $t_value = abs Statistics::Distributions::tdistr($df, $alpha);
+  my $winsorized_mean = 0;
+  $winsorized_mean += $_ / $n foreach @winsorized;
 
-    return ($mean, $t_value * $standard_error);
+  my $sum_of_squares = 0;
+  $sum_of_squares += ($_ - $winsorized_mean) ** 2 foreach @winsorized;
+
+  my $standard_error = sqrt($sum_of_squares / ($h * ($h - 1)));
+
+  return ($mean, $standard_error, $h - 1);
 }
 
+#-----------------------------------------------------------------------------------------------------------------------
 
-# _trimmed_stats(\@samples, $trim) drops the fraction $trim of the samples
-# from each end and returns the mean of the rest, the standard error of that
-# trimmed mean and its degrees of freedom (Tukey and McLaughlin's estimate,
-# from the winsorized variance). The standard error and degrees of freedom
-# are undef if fewer than two samples remain.
+# Formats a number of seconds sensibly: commified whole seconds from 1000 on, then seconds, milliseconds or
+# microseconds. Time::HiRes has at most microsecond resolution, so nothing finer is used.
+sub _timestr
+{
+  my $sec = shift;
 
-sub _trimmed_stats {
-    my ($samples, $trim) = @_;
+  return _commify(int $sec) . 's' if $sec >= 1_000;
+  return _round3($sec) . 's' if $sec >= 1;
+  return _round3($sec * 1_000) . 'ms' if $sec >= 0.001;
+  return sprintf('%dus', $sec * 1_000_000) if $sec >= 0.000001;
 
-    my $n = @$samples;
-    my $g = int($trim * $n);
-    my @sorted = $g ? sort { $a <=> $b } @$samples : @$samples;
-    my $h = $n - 2 * $g;
-
-    my $total = 0;
-    $total += $_ foreach @sorted[$g .. $n - $g - 1];
-    my $mean = $total / $h;
-
-    return ($mean) if $h < 2;
-
-    # Winsorize: replace the trimmed samples with the nearest kept ones
-    my @winsorized = (($sorted[$g]) x $g, @sorted[$g .. $n - $g - 1],
-      ($sorted[$n - $g - 1]) x $g);
-
-    my $winsorized_mean = 0;
-    $winsorized_mean += $_ / $n foreach @winsorized;
-
-    my $sum_of_squares = 0;
-    $sum_of_squares += ($_ - $winsorized_mean) ** 2 foreach @winsorized;
-
-    my $standard_error = sqrt($sum_of_squares / ($h * ($h - 1)));
-
-    return ($mean, $standard_error, $h - 1);
+  # I'll have whatever real-time OS she's having
+  return $sec . 's';
 }
 
-# _timestr($sec) takes a floating-point number of seconds and formats
-# it in a sensible way, commifying large numbers of seconds, and
-# converting to milliseconds if it makes sense. Since Time::HiRes has
-# at most microsecond resolution, no attempt is made to convert into
-# anything below that. A unit string is appended to the number.
+#-----------------------------------------------------------------------------------------------------------------------
 
-sub _timestr {
-    my $sec = shift;
-    my $retstr;
-    if($sec >= 1_000) {
-        $retstr = _commify(int $sec) . 's';
-    } elsif($sec >= 1) {
-        $retstr = _round3($sec) . 's';
-    } elsif($sec >= 0.001) {
-        $retstr = _round3($sec * 1_000) . 'ms';
-    } elsif($sec >= 0.000001) {
-        $retstr = sprintf '%dus', $sec * 1_000_000;
-    } else {
-        # I'll have whatever real-time OS she's having
-        $retstr = $sec . 's';
-    }
-    $retstr;
+# Formats $n with three decimals, dropping them when they are all zero. Rounding first keeps tiny floating-point
+# errors, such as the ones a perl built with long doubles makes, from showing as "30.000".
+sub _round3
+{
+  my $str = sprintf('%0.3f', shift);
+  $str =~ s/\.000$//;
+
+  return $str;
 }
 
-# _round3($n) formats $n with three decimals, dropping them when they are
-# all zero. Rounding first keeps tiny floating-point errors, such as the
-# ones a perl built with long doubles makes, from showing as "30.000".
+#-----------------------------------------------------------------------------------------------------------------------
 
-sub _round3 {
-    my $str = sprintf '%0.3f', shift;
-    $str =~ s/\.000$//;
-    return $str;
+# Inserts en-US grouping commas into numbers of 1000 or more, so 123456 becomes 123,456. Any fractional part is left
+# untouched.
+sub _commify
+{
+  my $num = shift;
+
+  return unless $num =~ /\d/;
+  return $num if $num < 1_000;
+
+  my $ip = int $num;
+  my ($fp) = ($num =~ /\.(\d+)/);
+
+  $ip =~ s/(\d\d\d)$/,$1/;
+  1 while $ip =~ s/(\d)(\d\d\d),/$1,$2,/;
+
+  return $fp ? join('.', $ip, $fp) : $ip;
 }
 
-
-# _commify($num) inserts a grouping comma according to en-US standards
-# for numbers larger than 1000. For example, the integer 123456 would
-# be written 123,456. Any fractional part is left untouched.
-
-sub _commify {
-    my $num = shift;
-    return unless $num =~ /\d/;
-    return $num if $num < 1_000;
-
-    my $ip  = int $num;
-    my($fp) = ($num =~ /\.(\d+)/);
-
-    $ip =~ s/(\d\d\d)$/,$1/;
-    1 while $ip =~ s/(\d)(\d\d\d),/$1,$2,/;
-
-    return $fp ? join '.', $ip, $fp : $ip;
-}
-
-# ------------------------------------------------------------------------
-# Return true for a valid Perl include
+#-----------------------------------------------------------------------------------------------------------------------
 
 1;
-
-# ---------------------------------------------------------------------------
 
 =head1 NAME
 
