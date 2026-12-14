@@ -19,8 +19,9 @@ WriteMakefile(
   },
 
   PREREQ_PM => {
-    'Carp'        => 0,
-    'Time::HiRes' => 0,
+    'Carp'                      => 0,
+    'Statistics::Distributions' => '1.02',
+    'Time::HiRes'               => 0,
   },
 
   TEST_REQUIRES => {
@@ -36,12 +37,6 @@ WriteMakefile(
           'Test::Perl::Critic'  => 0,
           'Test::Pod'           => '1.41',
           'Test::Pod::Coverage' => '1.08',
-        },
-      },
-      runtime => {
-        recommends => {
-          # Needed only for the statistical sampling features
-          'Statistics::PointEstimation' => 0,
         },
       },
     },

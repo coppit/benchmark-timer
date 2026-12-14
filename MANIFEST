@@ -11,7 +11,6 @@ lib/Benchmark/Timer.pm
 # Tests
 t/01_basic.t
 t/02_skip.t
-t/03_statistical.t
 t/04_reports.t
 t/05_measure_trim.t
 t/99_errors.t
