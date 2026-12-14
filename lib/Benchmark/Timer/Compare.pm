@@ -481,21 +481,39 @@ sub _plan_next
     return;
   }
 
-  # Adding a trial to a version with n trials shrinks its share of a comparison's variance from v/n to v/(n + 1),
-  # where v/n is the squared relative standard error of its mean. Pick the version whose shares shrink most.
-  my %gain;
+  # Neyman's allocation, with the cost of a trial: the trials of each version should be in proportion to the spread
+  # of its times (relative to its mean) divided by the square root of the time a trial takes. A version shared by
+  # several open comparisons, the baseline, counts once for each. Run the version furthest behind its share.
+  #
+  # The cost counts relative to the slowest version, and no less than 1% of it, so that a cheap version runs at most
+  # 10 times as many trials for being cheap: each trial also costs this module some bookkeeping.
+  my (%count, %weight, %mean, %spread);
   foreach my $label (@needed)
   {
-    my $n = $self->_count($label);
+    $count{$label} = $self->_count($label);
+
     my ($mean, $standard_error) = Benchmark::Timer::_trimmed_stats([$self->{'timer'}->data($label)], $self->{'trim'});
 
-    my $relative = defined $standard_error && $mean > 0 ? ($standard_error / $mean) ** 2 : 0;
-    my $comparisons = $label eq $self->{'baseline'} ? scalar @open : 1;
-
-    $gain{$label} = $comparisons * $relative / ($n + 1);
+    $mean{$label} = $mean;
+    $spread{$label} = defined $standard_error && $mean > 0 ? $standard_error / $mean * sqrt $count{$label} : 0;
   }
 
-  my ($best) = sort { $gain{$b} <=> $gain{$a} || $self->_count($a) <=> $self->_count($b) } shuffle(@needed);
+  my ($slowest) = sort { $b <=> $a } values %mean;
+
+  foreach my $label (@needed)
+  {
+    my $cost = $slowest > 0 ? $mean{$label} / $slowest : 1;
+    $cost = 0.01 if $cost < 0.01;
+
+    my $comparisons = $label eq $self->{'baseline'} ? scalar @open : 1;
+
+    $weight{$label} = $spread{$label} * sqrt($comparisons / $cost);
+  }
+
+  # A version whose times don't vary has a weight of 0, and runs only when every version's does
+  my $behind = sub { $weight{$_[0]} > 0 ? $count{$_[0]} / $weight{$_[0]} : 9**9**9 };
+
+  my ($best) = sort { $behind->($a) <=> $behind->($b) || $count{$a} <=> $count{$b} } shuffle(@needed);
 
   @{$self->{'queue'}} = ($best);
 
@@ -550,6 +568,9 @@ sub _update
 
   my $state;
 
+  # The half-width of the log of the ratio may be precision percent of the log of the ratio. For small differences
+  # that is about precision percent of the difference; for huge ones it is a fraction of the orders of magnitude, so
+  # that they settle quickly
   if (($low > 0 || $high < 0) && ($high - $low) / 2 <= $self->{'precision'} / 100 * abs $difference)
   {
     $state = 'different';
@@ -728,7 +749,8 @@ sub _factor
 {
   my $factor = shift;
 
-  return sprintf($factor < 9.95 ? '%.1f' : '%.0f', $factor);
+  return sprintf('%.1f', $factor) if $factor < 9.95;
+  return _significant($factor);
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -748,10 +770,16 @@ sub _times
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Formats a number to three significant figures, without an exponent
+# Formats a number to three significant figures, without an exponent, and with commas from 1,000 on
 sub _significant
 {
   my $number = shift;
+
+  if ($number >= 1000)
+  {
+    my $unit = 10 ** (int(log($number) / log(10) + 1e-9) - 2);
+    return Benchmark::Timer::_commify(sprintf('%.0f', $number / $unit) * $unit);
+  }
 
   return sprintf('%.0f', $number) if $number >= 100;
   return sprintf('%.1f', $number) if $number >= 10;
@@ -868,9 +896,11 @@ the same way.
 
 The versions take turns, so that anything that changes during the run, like
 the machine's load or CPU speed, affects them all alike. After each version
-has C<minimum> trials, the next trial goes to whichever version would narrow
-the open comparisons most, so that a version whose times hardly vary isn't
-run more than it needs. (With C<paired>, every version runs once per round
+has C<minimum> trials, the trials are shared out in proportion to how much
+each version's times vary, and inversely to the square root of how long a
+trial takes (Neyman's allocation), so that a steady or slow version isn't
+run more than it needs. Being quick earns a version at most 10 times the
+trials. (With C<paired>, every version runs once per round
 instead.)
 
 =head2 How a comparison settles

@@ -287,4 +287,28 @@ sub count
   }
 }
 
+#-----------------------------------------------------------------------------------------------------------------------
+# Huge differences settle at the minimum, and their numbers stay readable
+
+{
+  my $compare = run_compare({quick => 1, slow => 10_000_000}, {quick => 0.3, slow => 0.3}, baseline => 'quick');
+
+  is(state_of($compare, 'slow'), 'different', 'A 10,000,000x difference settles');
+  is(count($compare, 'slow'), 10, 'It settles at the minimum number of trials');
+  like($compare->describe('slow'), qr/^slow is \d{1,2},\d{3},000x slower than quick \([\d,]+-[\d,]+x\)$/,
+    'Its factor is given to three figures, with commas');
+
+  is(Benchmark::Timer::Compare::_significant(20_368_628), '20,400,000', 'Big numbers keep three figures');
+  is(Benchmark::Timer::Compare::_significant(12.34), '12.3', 'Small numbers keep three figures');
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# A slow version gets fewer trials than an equally noisy quick one
+
+{
+  my $compare = run_compare({quick => 1, slow => 1.5}, {quick => 0.3, slow => 0.3}, baseline => 'quick');
+
+  cmp_ok(count($compare, 'quick'), '>', count($compare, 'slow'), 'The quicker version runs more trials');
+}
+
 done_testing();
