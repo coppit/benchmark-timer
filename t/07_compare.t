@@ -94,7 +94,7 @@ sub count
     [[@good, precision => '100%'], qr/argument precision/, 'precision 100%'],
     [[@good, confidence => 'high'], qr/argument confidence/, 'confidence not a number'],
     [[@good, same_within => -1], qr/argument same_within/, 'negative same_within'],
-    [[@good, minimum => 1], qr/argument minimum/, 'minimum 1'],
+    [[@good, minimum => 0], qr/argument minimum/, 'minimum 0'],
     [[@good, max_time => 0], qr/argument max_time/, 'max_time 0'],
     [[@good, max_trials => 1.5], qr/argument max_trials/, 'fractional max_trials'],
     [[@good, on_update => 'print'], qr/argument on_update/, 'on_update not code'],
@@ -309,6 +309,22 @@ sub count
   my $compare = run_compare({quick => 1, slow => 1.5}, {quick => 0.3, slow => 0.3}, baseline => 'quick');
 
   cmp_ok(count($compare, 'quick'), '>', count($compare, 'slow'), 'The quicker version runs more trials');
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# With a minimum of 1, the statistics decide: a big difference settles after a few trials, and a small one still
+# takes many
+
+{
+  my $compare = run_compare({old => 1, new => 0.5}, {old => 0.05, new => 0.05}, baseline => 'old', minimum => 1);
+  is(state_of($compare, 'new'), 'different', 'Minimum 1: a 2x difference settles');
+  my $trials = count($compare, 'new');
+  ok($trials >= 2 && $trials < 10, "Minimum 1: it takes fewer trials than the default minimum ($trials)");
+
+  $compare = run_compare({old => 1, new => 0.95}, {old => 0.1, new => 0.1}, baseline => 'old', minimum => 1);
+  is(state_of($compare, 'new'), 'different', 'Minimum 1: a 5% difference settles');
+  $trials = count($compare, 'new');
+  ok($trials >= 10, "Minimum 1: it still takes many trials ($trials)");
 }
 
 #-----------------------------------------------------------------------------------------------------------------------

@@ -141,8 +141,8 @@ sub new
   if (exists $args{'minimum'})
   {
     my $value = delete $args{'minimum'};
-    croak "argument minimum must be an integer of at least 2"
-      unless defined $value && $value =~ /^\d+$/ && $value >= 2;
+    croak "argument minimum must be a positive integer"
+      unless defined $value && $value =~ /^\d+$/ && $value >= 1;
 
     $self->{'minimum'} = $value;
   }
@@ -589,9 +589,9 @@ sub _give_up
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Fills the queue of labels to run. Until every version has its minimum number of trials, and always when the trials
-# are paired, each round runs every version still needed once, in a random order so that the order can't favour one.
-# After that it runs the version whose next trial most narrows the open comparisons.
+# Fills the queue of labels to run. Until every version has its minimum number of trials (and at least 2), and always
+# when the trials are paired, each round runs every version still needed once, in a random order so that the order
+# can't favour one. After that it runs the version whose next trial most narrows the open comparisons.
 sub _plan_next
 {
   my $self = shift;
@@ -599,7 +599,10 @@ sub _plan_next
   my @open = $self->_open_variants;
   my @needed = ($self->{'baseline'}, @open);
 
-  if ($self->{'paired'} || grep { $self->_count($_) < $self->{'minimum'} } @needed)
+  # The spread of a version's times, which the allocation below needs, takes 2 trials
+  my $minimum = $self->{'minimum'} < 2 ? 2 : $self->{'minimum'};
+
+  if ($self->{'paired'} || grep { $self->_count($_) < $minimum } @needed)
   {
     @{$self->{'queue'}} = shuffle(@needed);
     return;
@@ -1207,7 +1210,11 @@ undef, no limit.
 
 =item minimum
 
-The trials of each version kept before comparing. Defaults to 10.
+The trials of each version kept before comparing. Defaults to 10. It can
+be as low as 1, to let the statistics alone decide: a comparison still needs
+2 kept trials of each version to estimate their spread, and with so few
+trials its interval is wide (Student's t with 1 degree of freedom), so only
+a large difference settles that early.
 
 =item paired
 
