@@ -391,6 +391,10 @@ sub chart
 
     my ($low, $mean, $high) = map { $column->($_) } @{$bar{$label}};
 
+    # Keep the brackets of a narrow bar visible on either side of its mean
+    $low = $mean - 1 if $low == $mean && $mean > 0;
+    $high = $mean + 1 if $high == $mean && $mean < $width - 1;
+
     my @line = (' ') x $width;
     $line[$_] = '-' foreach $low .. $high;
     $line[$low] = '[';
@@ -667,9 +671,9 @@ sub _difference_sentence
 {
   my ($variant, $baseline, $ratio) = @_;
 
-  return sprintf("%s is %sx as fast as %s", $variant, _factor(1 / $ratio), $baseline) if $ratio <= 0.5;
+  return sprintf("%s is %sx faster than %s", $variant, _factor(1 / $ratio), $baseline) if $ratio <= 0.5;
   return sprintf("%s takes %s%% less time than %s", $variant, _percent(1 - $ratio), $baseline) if $ratio < 1;
-  return sprintf("%s takes %sx as long as %s", $variant, _factor($ratio), $baseline) if $ratio >= 2;
+  return sprintf("%s is %sx slower than %s", $variant, _factor($ratio), $baseline) if $ratio >= 2;
   return sprintf("%s takes %s%% more time than %s", $variant, _percent($ratio - 1), $baseline);
 }
 
@@ -680,10 +684,10 @@ sub _range_sentence
 {
   my ($variant, $baseline, $low, $high) = @_;
 
-  return sprintf("%s is between %sx and %sx as fast as %s", $variant, _factor(1 / $high), _factor(1 / $low), $baseline)
+  return sprintf("%s is between %sx and %sx faster than %s", $variant, _factor(1 / $high), _factor(1 / $low), $baseline)
     if $high <= 0.5;
 
-  return sprintf("%s takes between %sx and %sx as long as %s", $variant, _factor($low), _factor($high), $baseline)
+  return sprintf("%s is between %sx and %sx slower than %s", $variant, _factor($low), _factor($high), $baseline)
     if $low >= 2;
 
   return sprintf("%s takes between %s%% and %s%% less time than %s", $variant, _percent(1 - $high),
@@ -712,7 +716,7 @@ sub _percent
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Formats a factor such as 3.1 for "3.1x as fast"
+# Formats a factor such as 3.1 for "3.1x faster"
 sub _factor
 {
   my $factor = shift;
@@ -1003,7 +1007,7 @@ One sentence about the comparison of $variant with the baseline, such as
 old." A settled difference is given without its range, which is known to be
 narrow; an unsettled one gives the range so far, such as "So far, new looks
 faster: new takes between 12% and 41% less time than old." Differences of 2x
-or more are given as "3.1x as fast" or "2.3x as long".
+or more are given as "3.1x faster" or "2.3x slower".
 
 =item $text = $compare->summary;
 

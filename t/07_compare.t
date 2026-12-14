@@ -209,8 +209,8 @@ sub count
   my %state = map { $_ => state_of($compare, $_) } 'fast', 'slow', 'same';
   is_deeply(\%state, {fast => 'different', slow => 'different', same => 'same'}, 'Each version settles on its own');
 
-  like($compare->describe('fast'), qr/^fast is 3\.\dx as fast as base\. /, 'A big speedup is a factor');
-  like($compare->describe('slow'), qr/^slow takes 2\.\dx as long as base\. /, 'A big slowdown is a factor');
+  like($compare->describe('fast'), qr/^fast is 3\.\dx faster than base\. /, 'A big speedup is a factor');
+  like($compare->describe('slow'), qr/^slow is 2\.\dx slower than base\. /, 'A big slowdown is a factor');
 
   my $summary = $compare->summary;
   is(scalar(() = $summary =~ /\n/g), 3, 'The summary has a line per settled version, and none about ranges');
@@ -259,8 +259,8 @@ sub count
     [0.7, 'new takes 30% less time than old'],
     [0.95, 'new takes 5.0% less time than old'],
     [1.12, 'new takes 12% more time than old'],
-    [0.3, 'new is 3.3x as fast as old'],
-    [2.3, 'new takes 2.3x as long as old'],
+    [0.3, 'new is 3.3x faster than old'],
+    [2.3, 'new is 2.3x slower than old'],
   );
 
   foreach my $case (@cases)
@@ -273,8 +273,8 @@ sub count
     [0.996, 1.008, 'new takes between 0.4% less and 0.8% more time than old'],
     [0.59, 0.88, 'new takes between 12% and 41% less time than old'],
     [1.05, 1.2, 'new takes between 5.0% and 20% more time than old'],
-    [0.28, 0.32, 'new is between 3.1x and 3.6x as fast as old'],
-    [2.2, 2.4, 'new takes between 2.2x and 2.4x as long as old'],
+    [0.28, 0.32, 'new is between 3.1x and 3.6x faster than old'],
+    [2.2, 2.4, 'new is between 2.2x and 2.4x slower than old'],
   );
 
   foreach my $case (@ranges)
