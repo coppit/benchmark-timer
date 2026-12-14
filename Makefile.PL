@@ -20,6 +20,8 @@ WriteMakefile(
 
   PREREQ_PM => {
     'Carp'        => 0,
+    'Exporter'    => 0,
+    'List::Util'  => 0,
     'Time::HiRes' => 0,
   },
 
@@ -40,7 +42,7 @@ WriteMakefile(
       },
       runtime => {
         recommends => {
-          # Needed only for confidence and error
+          # Needed only for confidence and error, and for Benchmark::Timer::Compare
           'Statistics::Distributions' => '1.02',
         },
       },

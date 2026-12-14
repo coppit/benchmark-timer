@@ -1,0 +1,1047 @@
+package Benchmark::Timer::Compare;
+
+use 5.008001;
+use strict;
+use warnings;
+
+use Carp;
+use Exporter;
+use List::Util qw(shuffle);
+use Benchmark::Timer;
+
+our $VERSION = '0.7400';
+
+our @ISA = ('Exporter');
+our @EXPORT_OK = ('compare');
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Each version's bar in chart() shows this much confidence in its mean. Two such bars that just stop overlapping show
+# about 95% confidence that the means differ, when the two are about as noisy as each other.
+use constant BAR_CONFIDENCE => 84;
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub compare
+{
+  my $code = shift;
+  my %args = @_;
+
+  croak "compare() needs a hash of labels and code references" unless ref $code eq 'HASH';
+
+  foreach my $label (sort keys %$code)
+  {
+    croak "the code for $label must be a code reference" unless ref $code->{$label} eq 'CODE';
+  }
+
+  my $self = __PACKAGE__->new(labels => [sort keys %$code], %args);
+
+  my $batch = $self->{'batch_size'};
+
+  while (defined(my $label = $self->next_label))
+  {
+    my $sub = $code->{$label};
+
+    $self->start($label);
+    $sub->() foreach 1 .. $batch;
+    $self->stop($label);
+  }
+
+  return $self;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub new
+{
+  my $class = shift;
+  my %args = @_;
+
+  my $self = bless {
+    labels           => [],     # The labels of the versions, the baseline included
+    baseline         => undef,  # The label that the others are compared with
+    variants         => [],     # The labels other than the baseline
+    confidence       => 95,     # Confidence, in percent, of the reported ranges
+    looks_confidence => 99.9,   # Confidence, in percent, needed to report that a difference looks real
+    precision        => 20,     # Widest allowed range of a real difference, in percent of the difference
+    same_within      => 1,      # Largest difference, in percent, that counts as the same
+    minimum          => 10,     # Trials of each version kept before any comparison is made
+    max_time         => 300,    # Seconds to run before giving up, or undef for no limit
+    max_trials       => undef,  # Trials to run before giving up, or undef for no limit
+    paired           => 0,      # True to compare the versions' trials round by round
+    batch_size       => 1,      # Runs of the code in each trial
+    trim             => 0,      # Fraction of the trials trimmed from each end
+    on_update        => undef,  # Called after every trial
+    on_change        => undef,  # Called when a comparison's state changes
+    timer            => undef,  # The Benchmark::Timer that takes the measurements
+    queue            => [],     # The labels to run next, in order
+    trials           => 0,      # Trials run, skipped ones included
+    start_time       => undef,  # When the first trial was asked for
+    elapsed          => 0,      # Seconds since then, as of the last trial
+    finished         => 0,      # True once every comparison has an answer
+    results          => {},     # Each variant's comparison with the baseline; see result()
+  }, $class;
+
+  my $labels = delete $args{'labels'};
+
+  croak "argument labels must be a list of at least two labels" unless ref $labels eq 'ARRAY' && @$labels >= 2;
+
+  my %seen;
+  foreach my $label (@$labels)
+  {
+    croak "every label must be a non-empty string" unless defined $label && !ref $label && $label ne '';
+    croak "label $label appears more than once" if $seen{$label}++;
+  }
+
+  $self->{'labels'} = [@$labels];
+
+  my $baseline = delete $args{'baseline'};
+
+  croak "argument baseline must be one of the labels" unless defined $baseline && $seen{$baseline};
+
+  $self->{'baseline'} = $baseline;
+  $self->{'variants'} = [grep { $_ ne $baseline } @$labels];
+
+  foreach my $name ('confidence', 'looks_confidence', 'precision')
+  {
+    next unless exists $args{$name};
+
+    my $value = _percentage(delete $args{$name});
+    croak "argument $name must be a percentage greater than 0 and less than 100" unless defined $value;
+
+    $self->{$name} = $value;
+  }
+
+  if (exists $args{'same_within'})
+  {
+    my $value = delete $args{'same_within'};
+    my $percentage = defined $value && $value =~ /^0+(?:\.0*)?%?$/ ? 0 : _percentage($value);
+    croak "argument same_within must be a percentage from 0 up to (but not including) 100"
+      unless defined $percentage;
+
+    $self->{'same_within'} = $percentage;
+  }
+
+  if (exists $args{'minimum'})
+  {
+    my $value = delete $args{'minimum'};
+    croak "argument minimum must be an integer of at least 2"
+      unless defined $value && $value =~ /^\d+$/ && $value >= 2;
+
+    $self->{'minimum'} = $value;
+  }
+
+  if (exists $args{'max_time'})
+  {
+    my $value = delete $args{'max_time'};
+    croak "argument max_time must be a positive number of seconds, or undef for no limit"
+      if defined $value && !($value =~ /^(?:\d+\.?\d*|\.\d+)$/ && $value > 0);
+
+    $self->{'max_time'} = $value;
+  }
+
+  if (exists $args{'max_trials'})
+  {
+    my $value = delete $args{'max_trials'};
+    croak "argument max_trials must be a positive integer, or undef for no limit"
+      if defined $value && !($value =~ /^\d+$/ && $value > 0);
+
+    $self->{'max_trials'} = $value;
+  }
+
+  $self->{'paired'} = delete $args{'paired'} ? 1 : 0 if exists $args{'paired'};
+
+  foreach my $name ('on_update', 'on_change')
+  {
+    next unless exists $args{$name};
+
+    my $value = delete $args{$name};
+    croak "argument $name must be a code reference" if defined $value && ref $value ne 'CODE';
+
+    $self->{$name} = $value;
+  }
+
+  # The timer checks the arguments that it takes itself
+  my %timer_args;
+  foreach my $name ('skip', 'measure', 'trim', 'batch_size')
+  {
+    $timer_args{$name} = delete $args{$name} if exists $args{$name};
+  }
+
+  $self->{'timer'} = Benchmark::Timer->new(%timer_args);
+  $self->{'batch_size'} = $timer_args{'batch_size'} if exists $timer_args{'batch_size'};
+  $self->{'trim'} = $timer_args{'trim'} if exists $timer_args{'trim'};
+
+  croak "comparing needs the Statistics::Distributions module, which isn't installed"
+    unless eval { require Statistics::Distributions };
+
+  carp "skipping unknown arguments" if %args;
+
+  foreach my $variant (@{$self->{'variants'}})
+  {
+    $self->{'results'}{$variant} = {
+      state  => 'collecting',
+      ratio  => undef,
+      low    => undef,
+      high   => undef,
+      trials => 0,
+      baseline_trials => 0,
+    };
+  }
+
+  return $self;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub next_label
+{
+  my $self = shift;
+
+  return undef if $self->{'finished'};  ## no critic (ProhibitExplicitReturnUndef)
+
+  $self->{'start_time'} = _now() unless defined $self->{'start_time'};
+  $self->{'elapsed'} = _now() - $self->{'start_time'};
+
+  if ($self->_out_of_budget)
+  {
+    $self->_give_up;
+    return undef;  ## no critic (ProhibitExplicitReturnUndef)
+  }
+
+  $self->_plan_next unless @{$self->{'queue'}};
+
+  return shift @{$self->{'queue'}};
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub start
+{
+  my $self = shift;
+  my $label = shift;
+
+  croak "unknown label " . (defined $label ? $label : 'undef') unless $self->_is_label($label);
+
+  $self->{'timer'}->start($label);
+
+  return;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub stop
+{
+  my $self = shift;
+  my $label = shift;
+
+  croak "unknown label " . (defined $label ? $label : 'undef') unless $self->_is_label($label);
+
+  my $elapsed = $self->{'timer'}->stop($label);
+
+  $self->{'trials'}++;
+  $self->{'elapsed'} = _now() - $self->{'start_time'} if defined $self->{'start_time'};
+
+  if (defined $elapsed)
+  {
+    my @variants = $label eq $self->{'baseline'} ? @{$self->{'variants'}} : ($label);
+    $self->_update($_) foreach @variants;
+
+    $self->{'finished'} = 1 unless grep { !_is_settled($self->{'results'}{$_}{'state'}) } @{$self->{'variants'}};
+  }
+
+  $self->{'on_update'}->($self) if $self->{'on_update'};
+
+  return $elapsed;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub finished
+{
+  my $self = shift;
+
+  return $self->{'finished'};
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub result
+{
+  my $self = shift;
+  my $variant = shift;
+
+  croak "result() needs one of the labels other than the baseline"
+    unless defined $variant && exists $self->{'results'}{$variant};
+
+  return %{$self->{'results'}{$variant}};
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub timer
+{
+  my $self = shift;
+
+  return $self->{'timer'};
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub summary
+{
+  my $self = shift;
+
+  my $summary = '';
+
+  foreach my $variant (@{$self->{'variants'}})
+  {
+    $summary .= $self->describe($variant) . "\n";
+  }
+
+  return $summary . "Ranges are $self->{'confidence'}% confidence intervals.\n";
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub describe
+{
+  my $self = shift;
+  my $variant = shift;
+
+  my %result = $self->result($variant);
+  my $baseline = $self->{'baseline'};
+  my $state = $result{'state'};
+
+  my $trials = sprintf("%d trial%s of %s and %d of %s", $result{'trials'}, $result{'trials'} == 1 ? '' : 's', $variant,
+                       $result{'baseline_trials'}, $baseline);
+
+  return "$variant vs $baseline: not enough trials yet ($trials)." if !defined $result{'ratio'};
+
+  if ($state eq 'different' || $state eq 'looks')
+  {
+    my $sentence = _difference_sentence($variant, $baseline, @result{'ratio', 'low', 'high'});
+
+    return "$sentence. Settled after $trials." if $state eq 'different';
+    return "So far, $sentence. Not settled after $trials.";
+  }
+
+  my $range = _range_sentence($variant, $baseline, @result{'low', 'high'});
+
+  return "$variant and $baseline take the same time, within $self->{'same_within'}%: $range. $trials."
+    if $state eq 'same';
+
+  return sprintf("Undecided after %s: %s. %s.", _clock($self->{'elapsed'}), $range, $trials)
+    if $state eq 'inconclusive';
+
+  return "No difference shown yet: $range. $trials.";
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+sub chart
+{
+  my $self = shift;
+  my %args = @_;
+
+  my $width = exists $args{'width'} ? $args{'width'} : 50;
+  croak "argument width must be an integer of at least 10" unless defined $width && $width =~ /^\d+$/ && $width >= 10;
+
+  my $alpha = (100 - BAR_CONFIDENCE) / 200;
+  my (%bar, $left, $right);
+
+  foreach my $label (@{$self->{'labels'}})
+  {
+    my @times = $self->{'timer'}->data($label);
+    next unless @times;
+
+    my ($mean, $standard_error, $df) = Benchmark::Timer::_trimmed_stats(\@times, $self->{'trim'});
+
+    my $half_width = 0;
+    $half_width = abs(Statistics::Distributions::tdistr($df, $alpha)) * $standard_error if defined $standard_error;
+
+    $bar{$label} = [$mean - $half_width, $mean, $mean + $half_width];
+
+    $left = $bar{$label}[0] if !defined $left || $bar{$label}[0] < $left;
+    $right = $bar{$label}[2] if !defined $right || $bar{$label}[2] > $right;
+  }
+
+  return '' unless %bar;
+
+  my $name_width = 0;
+  foreach my $label (@{$self->{'labels'}})
+  {
+    my $name = $label eq $self->{'baseline'} ? "$label (baseline)" : $label;
+    $name_width = length $name if length $name > $name_width;
+  }
+
+  my $span = $right - $left;
+  my $column = sub { $span > 0 ? int(($_[0] - $left) / $span * ($width - 1) + 0.5) : int($width / 2) };
+
+  my $chart = '';
+
+  foreach my $label (@{$self->{'labels'}})
+  {
+    next unless $bar{$label};
+
+    my ($low, $mean, $high) = map { $column->($_) } @{$bar{$label}};
+
+    my @line = (' ') x $width;
+    $line[$_] = '-' foreach $low .. $high;
+    $line[$low] = '[';
+    $line[$high] = ']';
+    $line[$mean] = '*';
+
+    my $name = $label eq $self->{'baseline'} ? "$label (baseline)" : $label;
+
+    $chart .= sprintf("%-*s  %s  %s\n", $name_width, $name, join('', @line),
+                      _times(@{$bar{$label}}[0, 2]));
+  }
+
+  return $chart;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# True if $label is one of the labels being compared
+sub _is_label
+{
+  my $self = shift;
+  my $label = shift;
+
+  return defined $label && grep { $_ eq $label } @{$self->{'labels'}};
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# True if a comparison in $state needs no more trials
+sub _is_settled
+{
+  my $state = shift;
+
+  return $state eq 'different' || $state eq 'same' || $state eq 'inconclusive';
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The variants whose comparison with the baseline still needs trials
+sub _open_variants
+{
+  my $self = shift;
+
+  return grep { !_is_settled($self->{'results'}{$_}{'state'}) } @{$self->{'variants'}};
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# True if the time or the trials allowed have run out
+sub _out_of_budget
+{
+  my $self = shift;
+
+  return 1 if defined $self->{'max_time'} && $self->{'elapsed'} >= $self->{'max_time'};
+  return 1 if defined $self->{'max_trials'} && $self->{'trials'} >= $self->{'max_trials'};
+  return 0;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Marks every open comparison inconclusive and finishes
+sub _give_up
+{
+  my $self = shift;
+
+  $self->_set_state($_, 'inconclusive') foreach $self->_open_variants;
+
+  $self->{'finished'} = 1;
+
+  return;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Fills the queue of labels to run. Until every version has its minimum number of trials, and always when the trials
+# are paired, each round runs every version still needed once, in a random order so that the order can't favour one.
+# After that it runs the version whose next trial most narrows the open comparisons.
+sub _plan_next
+{
+  my $self = shift;
+
+  my @open = $self->_open_variants;
+  my @needed = ($self->{'baseline'}, @open);
+
+  if ($self->{'paired'} || grep { $self->_count($_) < $self->{'minimum'} } @needed)
+  {
+    @{$self->{'queue'}} = shuffle(@needed);
+    return;
+  }
+
+  # Adding a trial to a version with n trials shrinks its share of a comparison's variance from v/n to v/(n + 1),
+  # where v/n is the squared relative standard error of its mean. Pick the version whose shares shrink most.
+  my %gain;
+  foreach my $label (@needed)
+  {
+    my $n = $self->_count($label);
+    my ($mean, $standard_error) = Benchmark::Timer::_trimmed_stats([$self->{'timer'}->data($label)], $self->{'trim'});
+
+    my $relative = defined $standard_error && $mean > 0 ? ($standard_error / $mean) ** 2 : 0;
+    my $comparisons = $label eq $self->{'baseline'} ? scalar @open : 1;
+
+    $gain{$label} = $comparisons * $relative / ($n + 1);
+  }
+
+  my ($best) = sort { $gain{$b} <=> $gain{$a} || $self->_count($a) <=> $self->_count($b) } shuffle(@needed);
+
+  @{$self->{'queue'}} = ($best);
+
+  return;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The number of trials of $label kept so far
+sub _count
+{
+  my $self = shift;
+  my $label = shift;
+
+  my @times = $self->{'timer'}->data($label);
+
+  return scalar @times;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Recomputes the comparison of $variant with the baseline, unless it has already settled
+sub _update
+{
+  my $self = shift;
+  my $variant = shift;
+
+  my $result = $self->{'results'}{$variant};
+
+  return if _is_settled($result->{'state'});
+
+  $result->{'trials'} = $self->_count($variant);
+  $result->{'baseline_trials'} = $self->_count($self->{'baseline'});
+
+  my ($difference, $standard_error, $df) = $self->_difference($variant);
+
+  return unless defined $difference;
+
+  # Each comparison is held to a higher confidence when there are several, so that all of them hold together with
+  # the confidence asked for (Bonferroni's correction)
+  my $comparisons = scalar @{$self->{'variants'}};
+
+  my ($low, $high) = _interval($difference, $standard_error, $df, $self->{'confidence'}, $comparisons);
+  my ($looks_low, $looks_high)
+    = _interval($difference, $standard_error, $df, $self->{'looks_confidence'}, $comparisons);
+
+  $result->{'ratio'} = exp $difference;
+  $result->{'low'} = exp $low;
+  $result->{'high'} = exp $high;
+
+  my $same = log(1 + $self->{'same_within'} / 100);
+
+  my $state;
+
+  if (($low > 0 || $high < 0) && ($high - $low) / 2 <= $self->{'precision'} / 100 * abs $difference)
+  {
+    $state = 'different';
+  }
+  elsif ($low > -$same && $high < $same)
+  {
+    $state = 'same';
+  }
+  elsif ($looks_low > 0 || $looks_high < 0 || $result->{'state'} eq 'looks')
+  {
+    # Once announced, a difference that looks real stays announced until the comparison settles
+    $state = 'looks';
+  }
+  else
+  {
+    $state = 'undecided';
+  }
+
+  $self->_set_state($variant, $state);
+
+  return;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Sets the state of $variant's comparison, and reports a change to on_change
+sub _set_state
+{
+  my $self = shift;
+  my $variant = shift;
+  my $state = shift;
+
+  my $result = $self->{'results'}{$variant};
+
+  return if $result->{'state'} eq $state;
+
+  $result->{'state'} = $state;
+
+  $self->{'on_change'}->($self, $variant, $state) if $self->{'on_change'};
+
+  return;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Returns the log of the ratio of $variant's mean time to the baseline's, its standard error and its degrees of
+# freedom, or nothing if there are too few trials to estimate them
+sub _difference
+{
+  my $self = shift;
+  my $variant = shift;
+
+  my @base = $self->{'timer'}->data($self->{'baseline'});
+  my @times = $self->{'timer'}->data($variant);
+
+  my $minimum = $self->{'minimum'};
+
+  return if @base < $minimum || @times < $minimum;
+
+  my $trim = $self->{'trim'};
+
+  if ($self->{'paired'})
+  {
+    my $n = @base < @times ? scalar @base : scalar @times;
+
+    return if grep { $_ <= 0 } @base[0 .. $n - 1], @times[0 .. $n - 1];
+
+    my @logs = map { log($times[$_] / $base[$_]) } 0 .. $n - 1;
+    my ($mean, $standard_error, $df) = Benchmark::Timer::_trimmed_stats(\@logs, $trim);
+
+    return unless defined $standard_error;
+    return ($mean, $standard_error, $df);
+  }
+
+  my ($base_mean, $base_error, $base_df) = Benchmark::Timer::_trimmed_stats(\@base, $trim);
+  my ($mean, $error, $df) = Benchmark::Timer::_trimmed_stats(\@times, $trim);
+
+  return unless defined $base_error && defined $error && $base_mean > 0 && $mean > 0;
+
+  # The variance of the log of each mean is about its squared relative standard error
+  my $base_variance = ($base_error / $base_mean) ** 2;
+  my $variance = ($error / $mean) ** 2;
+  my $total = $base_variance + $variance;
+
+  # Welch and Satterthwaite's degrees of freedom
+  my $combined_df = $total > 0 ? $total ** 2 / ($base_variance ** 2 / $base_df + $variance ** 2 / $df) : $base_df + $df;
+
+  return (log($mean / $base_mean), sqrt $total, $combined_df);
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The two-sided interval around $estimate with $confidence percent confidence, shared among $comparisons comparisons
+sub _interval
+{
+  my ($estimate, $standard_error, $df, $confidence, $comparisons) = @_;
+
+  return ($estimate, $estimate) if $standard_error == 0;
+
+  my $alpha = (100 - $confidence) / 200 / $comparisons;
+
+  # Statistics::Distributions takes whole degrees of freedom; rounding down is the cautious way
+  my $whole_df = int $df;
+  $whole_df = 1 if $whole_df < 1;
+
+  my $half_width = abs(Statistics::Distributions::tdistr($whole_df, $alpha)) * $standard_error;
+
+  return ($estimate - $half_width, $estimate + $half_width);
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Describes a ratio of times (variant / baseline) known to differ from 1, with its range
+sub _difference_sentence
+{
+  my ($variant, $baseline, $ratio, $low, $high) = @_;
+
+  if ($ratio < 1)
+  {
+    return sprintf("%s is %sx as fast as %s (%s-%sx)", $variant, _factor(1 / $ratio), $baseline,
+                   _factor(1 / $high), _factor(1 / $low))
+      if 1 / $ratio >= 2;
+
+    return sprintf("%s takes %s%% less time than %s (%s-%s%%)", $variant, _percent(1 - $ratio), $baseline,
+                   _percent(1 - $high), _percent(1 - $low));
+  }
+
+  return sprintf("%s takes %sx as long as %s (%s-%sx)", $variant, _factor($ratio), $baseline, _factor($low),
+                 _factor($high))
+    if $ratio >= 2;
+
+  return sprintf("%s takes %s%% more time than %s (%s-%s%%)", $variant, _percent($ratio - 1), $baseline,
+                 _percent($low - 1), _percent($high - 1));
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Describes a range of ratios of times (variant / baseline), which may include 1
+sub _range_sentence
+{
+  my ($variant, $baseline, $low, $high) = @_;
+
+  return sprintf("%s takes between %s%% and %s%% less time than %s", $variant, _percent(1 - $high),
+                 _percent(1 - $low), $baseline)
+    if $high < 1;
+
+  return sprintf("%s takes between %s%% and %s%% more time than %s", $variant, _percent($low - 1),
+                 _percent($high - 1), $baseline)
+    if $low > 1;
+
+  return sprintf("%s takes between %s%% less and %s%% more time than %s", $variant, _percent(1 - $low),
+                 _percent($high - 1), $baseline);
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Formats a fraction as a percentage: one decimal under 10%, none from there
+sub _percent
+{
+  my $fraction = shift;
+
+  my $percent = $fraction * 100;
+
+  return sprintf($percent < 9.95 ? '%.1f' : '%.0f', $percent);
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Formats a factor such as 3.1 for "3.1x as fast"
+sub _factor
+{
+  my $factor = shift;
+
+  return sprintf($factor < 9.95 ? '%.1f' : '%.0f', $factor);
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Formats a range of times, such as "1.70-1.76s"
+sub _times
+{
+  my ($low, $high) = @_;
+
+  return Benchmark::Timer::_timestr($low > 0 ? $low : 0) . '-' . Benchmark::Timer::_timestr($high);
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Formats seconds as minutes and seconds, such as "5:00"
+sub _clock
+{
+  my $seconds = int(shift() + 0.5);
+
+  return sprintf("%d:%02d", int($seconds / 60), $seconds % 60);
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Returns a percentage given as a number or as a string ending in "%", if it is greater than 0 and less than 100.
+# Otherwise returns undef.
+sub _percentage
+{
+  my $value = shift;
+
+  my $number = defined $value && !ref $value ? $value : '';
+  $number =~ s/%$//;
+
+  return ($number =~ /^(?:\d+\.?\d*|\.\d+)$/ && $number > 0 && $number < 100) ? $number : undef;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The elapsed real time in seconds, used for max_time. The tests replace this sub to script the clock.
+sub _now
+{
+  return Benchmark::Timer::_wall_seconds();
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+1;
+
+=head1 NAME
+
+Benchmark::Timer::Compare - Compare the speed of code until the difference is clear
+
+=head1 SYNOPSIS
+
+  use Benchmark::Timer::Compare qw(compare);
+
+  # Run the two versions in turn until it is clear which is faster and by
+  # roughly how much, or that they take the same time to within 1%
+  my $comparison = compare(
+    {
+      old => sub { old_version() },
+      new => sub { new_version() },
+    },
+    baseline => 'old',
+  );
+
+  print $comparison->summary;
+
+  # Prints, for example:
+  #   new takes 31% less time than old (27-35%). Settled after 19 trials of new and 17 of old.
+  #   Ranges are 95% confidence intervals.
+
+  # Time code where it runs, choosing the order of the trials yourself
+  my $compare = Benchmark::Timer::Compare->new(
+    labels    => ['old', 'new'],
+    baseline  => 'old',
+    measure   => 'cpu',
+    on_update => sub { print $_[0]->chart, "\n" },
+  );
+
+  while (defined(my $label = $compare->next_label))
+  {
+    $compare->start($label);
+    system "./$label-program";
+    $compare->stop($label);
+  }
+
+  print $compare->summary;
+
+=head1 DESCRIPTION
+
+Benchmark::Timer::Compare times two or more versions of some code and
+compares each with a baseline. Rather than running a fixed number of trials,
+or running until each version's own time is known to some precision, it keeps
+going only until the I<difference> is clear:
+
+=over 4
+
+=item *
+
+A version that turns out much faster or slower settles quickly: a 30%
+difference only needs to be known to about +/- 6%.
+
+=item *
+
+Versions that take about the same time settle once it is clear that they are
+within C<same_within> percent (1% by default) of each other.
+
+=item *
+
+A difference close to that line, which is neither clearly real nor clearly
+negligible, runs until C<max_time> or C<max_trials>, and is then reported as
+undecided, with its range.
+
+=back
+
+It takes the measurements with L<Benchmark::Timer>, so it measures wall or
+CPU time, skips warm-up trials, trims outliers and divides by a batch size
+the same way.
+
+The versions take turns, so that anything that changes during the run, like
+the machine's load or CPU speed, affects them all alike. After each version
+has C<minimum> trials, the next trial goes to whichever version would narrow
+the open comparisons most, so that a version whose times hardly vary isn't
+run more than it needs. (With C<paired>, every version runs once per round
+instead.)
+
+=head2 How a comparison settles
+
+For each version the module estimates the ratio of its mean time to the
+baseline's, with a confidence interval (from the trimmed means, their
+standard errors and Welch's t test, or with C<paired> from the trimmed mean
+of the per-round ratios). After every trial each open comparison is in one of
+these states:
+
+=over 4
+
+=item collecting
+
+Either version has fewer than C<minimum> trials.
+
+=item undecided
+
+The interval still includes "no difference".
+
+=item looks
+
+The difference has shown up at C<looks_confidence> (99.9% by default). This
+is an early, tentative report: checking after every trial would make a lower
+bar announce differences that aren't there. (At 95%, about a third of
+comparisons between identical versions would announce one at some point.)
+
+=item different (settled)
+
+The interval excludes "no difference", and its half-width is at most
+C<precision> percent of the difference. With the default of 20%, the
+smallest plausible difference is at least two thirds of the largest.
+
+=item same (settled)
+
+The whole interval is within C<same_within> percent.
+
+=item inconclusive (settled)
+
+C<max_time> or C<max_trials> ran out first.
+
+=back
+
+When there are several variants, each interval is widened so that all of them
+hold together with the confidence asked for (Bonferroni's correction).
+
+=head1 FUNCTIONS
+
+=over 4
+
+=item $compare = compare(\%code, baseline => $label, [options]);
+
+Runs each code reference in turn, as C<next_label()> chooses, until every
+comparison settles, and returns the C<Benchmark::Timer::Compare> object.
+Each trial runs the code C<batch_size> times. Takes the options of C<new()>
+except C<labels>. Not exported by default.
+
+=back
+
+=head1 METHODS
+
+=over 4
+
+=item $compare = Benchmark::Timer::Compare->new(labels => \@labels, baseline => $label, [options]);
+
+Makes a comparison of the versions named by C<labels>, each compared with
+C<baseline>, which must be one of them. The options:
+
+=over 4
+
+=item confidence
+
+The confidence of the reported ranges, as a percentage. Defaults to 95.
+
+=item precision
+
+How wide the range of a real difference may be, as a percentage of the
+difference. Defaults to 20: a 30% difference settles once it is known to
++/- 6%.
+
+=item same_within
+
+The largest difference, as a percentage, that counts as no difference.
+Defaults to 1. 0 turns it off, so versions that take the same time run until
+C<max_time> or C<max_trials>.
+
+=item looks_confidence
+
+The confidence needed to report that a difference looks real before it
+settles. Defaults to 99.9.
+
+=item max_time
+
+The seconds to run before giving up on the open comparisons. Defaults to 300.
+undef means no limit.
+
+=item max_trials
+
+The trials, of all versions together, to run before giving up. Defaults to
+undef, no limit.
+
+=item minimum
+
+The trials of each version kept before comparing. Defaults to 10.
+
+=item paired
+
+If true, every version runs once in each round, and the comparison uses the
+ratio of the times within each round. That cancels slow drift in the
+machine's speed, but runs a steady version as often as a noisy one.
+Defaults to false.
+
+=item skip, measure, trim, batch_size
+
+As for L<Benchmark::Timer>. Note that C<trim> defaults to 0 there too; 0.2
+makes the comparison robust to occasional slow trials.
+
+=item on_update
+
+A code reference called with the object after every trial, such as to draw
+C<chart()>.
+
+=item on_change
+
+A code reference called with the object, a variant's label and its new state
+whenever a comparison changes state, such as to print C<describe()> for it.
+
+=back
+
+=item $label = $compare->next_label;
+
+The label of the version to run next, or undef once every comparison has
+settled. Time it with C<start()> and C<stop()>.
+
+=item $compare->start($label);
+
+=item $compare->stop($label);
+
+Times one trial of $label, like the methods of L<Benchmark::Timer>.
+C<stop()> returns the elapsed time, or undef for a skipped trial.
+
+=item $compare->finished;
+
+True once every comparison has settled.
+
+=item %result = $compare->result($variant);
+
+The comparison of $variant with the baseline: C<state> (see above),
+C<ratio> (the variant's time divided by the baseline's), C<low> and C<high>
+(the confidence interval of the ratio), and C<trials> and
+C<baseline_trials> (the kept trials of the variant and of the baseline).
+The ratio and range are undef until there are enough trials.
+
+=item $text = $compare->describe($variant);
+
+One sentence about the comparison of $variant with the baseline, such as
+"new takes 31% less time than old (27-35%). Settled after 19 trials of new
+and 17 of old."
+Differences of 2x or more are given as "3.1x as fast" or "2.3x as long".
+
+=item $text = $compare->summary;
+
+C<describe()> for every variant, one per line, and a line saying how
+confident the ranges are.
+
+=item $text = $compare->chart( [width => $columns] );
+
+A bar for each version, showing its mean time (C<*>) and an 84% confidence
+interval of it (C<[--]>), on a common scale:
+
+  old (baseline)                       [--*--]   2.48-2.56s
+  new             [-*-]                          1.70-1.76s
+
+Bars that don't overlap mean about 95% confidence that the two differ. The
+bars are C<width> columns wide at most, 50 by default.
+
+=item $timer = $compare->timer;
+
+The L<Benchmark::Timer> that takes the measurements, one tag per label.
+
+=back
+
+=head1 PREREQUISITES
+
+L<Statistics::Distributions>, which L<Benchmark::Timer> itself needs only
+for its confidence and error options.
+
+=head1 SEE ALSO
+
+L<Benchmark::Timer>, L<Benchmark>, L<Dumbbench>
+
+=head1 AUTHOR
+
+David Coppit E<lt>david@coppit.orgE<gt>
+
+=head1 LICENSE
+
+This code is distributed under the GNU General Public License (GPL) Version 2.
+See the file LICENSE in the distribution for details.
+
+=cut

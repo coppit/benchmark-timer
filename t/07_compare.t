@@ -1,0 +1,275 @@
+use strict;
+use warnings;
+
+use Test::More;
+
+use Benchmark::Timer::Compare qw(compare);
+
+plan skip_all => 'Benchmark::Timer::Compare needs Statistics::Distributions'
+  unless eval { require Statistics::Distributions };
+
+# The scripted timings below are often short enough to set off the clock resolution warning
+$SIG{__WARN__} = sub { warn @_ unless $_[0] =~ /^Trials of / };
+
+#-----------------------------------------------------------------------------------------------------------------------
+# A scripted CPU clock, which the code being compared advances, and a scripted clock for max_time
+
+my $clock = 0;
+
+{
+  no warnings 'redefine';
+  *Benchmark::Timer::_cpu_time = sub { $clock };
+  *Benchmark::Timer::Compare::_now = sub { $clock };
+}
+
+# Each label has its own random number generator (Park and Miller's, which is exact in a double), so that its times
+# don't depend on the order in which the labels run
+my %seed;
+
+sub random
+{
+  my $label = shift;
+
+  $seed{$label} = ($seed{$label} * 16807) % 2147483647;
+
+  return $seed{$label} / 2147483647;
+}
+
+# Advances the clock by about $mean seconds, with noise of about $cv times the mean
+sub run_noisy
+{
+  my ($label, $mean, $cv) = @_;
+
+  my $z = -6;
+  $z += random($label) foreach 1 .. 12;
+
+  $clock += $mean * (1 + $cv * $z);
+
+  return;
+}
+
+sub run_compare
+{
+  my ($means, $cvs, %args) = @_;
+
+  my $n = 1;
+  %seed = map { $_ => 1000 * $n++ } sort keys %$means;
+
+  my %code = map { my $label = $_; ($label => sub { run_noisy($label, $means->{$label}, $cvs->{$label}) }) }
+    keys %$means;
+
+  return compare(\%code, measure => 'cpu', max_time => undef, %args);
+}
+
+sub state_of
+{
+  my ($compare, $variant) = @_;
+
+  my %result = $compare->result($variant);
+
+  return $result{'state'};
+}
+
+sub count
+{
+  my ($compare, $label) = @_;
+
+  my @times = $compare->timer->data($label);
+
+  return scalar @times;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# Argument checking
+
+{
+  my @good = (labels => ['old', 'new'], baseline => 'old');
+
+  my @bad = (
+    [[labels => ['old'], baseline => 'old'], qr/argument labels/, 'one label'],
+    [[labels => ['old', 'old'], baseline => 'old'], qr/more than once/, 'repeated label'],
+    [[labels => ['old', ''], baseline => 'old'], qr/non-empty/, 'empty label'],
+    [[labels => ['old', 'new'], baseline => 'other'], qr/argument baseline/, 'unknown baseline'],
+    [[@good, precision => 0], qr/argument precision/, 'precision 0'],
+    [[@good, precision => '100%'], qr/argument precision/, 'precision 100%'],
+    [[@good, confidence => 'high'], qr/argument confidence/, 'confidence not a number'],
+    [[@good, same_within => -1], qr/argument same_within/, 'negative same_within'],
+    [[@good, minimum => 1], qr/argument minimum/, 'minimum 1'],
+    [[@good, max_time => 0], qr/argument max_time/, 'max_time 0'],
+    [[@good, max_trials => 1.5], qr/argument max_trials/, 'fractional max_trials'],
+    [[@good, on_update => 'print'], qr/argument on_update/, 'on_update not code'],
+    [[@good, measure => 'cpu time'], qr/argument measure/, 'bad measure, checked by the timer'],
+  );
+
+  foreach my $case (@bad)
+  {
+    my ($args, $error, $name) = @$case;
+
+    eval { Benchmark::Timer::Compare->new(@$args) };
+    like($@, $error, "Rejects $name");
+  }
+
+  my $compare = eval { Benchmark::Timer::Compare->new(@good, precision => '10%', same_within => 0, max_time => undef) };
+  ok(defined $compare && !$@, 'Takes percentages with a % sign, same_within 0 and no max_time');
+
+  eval { $compare->start('other') };
+  like($@, qr/unknown label/, 'start() rejects an unknown label');
+
+  eval { compare([sub { 1 }]) };
+  like($@, qr/hash of labels/, 'compare() needs a hash');
+
+  eval { compare({old => sub { 1 }, new => 'code'}, baseline => 'old') };
+  like($@, qr/must be a code reference/, 'compare() needs code references');
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# A big difference settles quickly, and a smaller one takes more trials
+
+{
+  my $big = run_compare({old => 1, new => 0.7}, {old => 0.1, new => 0.1}, baseline => 'old');
+  my %big = $big->result('new');
+
+  is($big{'state'}, 'different', 'A 30% difference settles as different');
+  ok($big{'low'} < 0.7 && 0.7 < $big{'high'}, 'Its range contains the true ratio');
+  ok($big->finished, 'The comparison finished');
+  ok(!defined $big->next_label, 'next_label() returns undef once finished');
+  like($big->describe('new'), qr/^new takes \d+% less time than old \(\d+-\d+%\)\. Settled after/,
+    'It is described as less time');
+
+  my $small = run_compare({old => 1, new => 0.9}, {old => 0.1, new => 0.1}, baseline => 'old');
+  my %small = $small->result('new');
+
+  is($small{'state'}, 'different', 'A 10% difference settles as different');
+  cmp_ok($small{'trials'}, '>', 2 * $big{'trials'}, 'A 10% difference needs more trials than a 30% one');
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# The same times settle as the same, within same_within
+
+{
+  my $compare = run_compare({old => 1, new => 1}, {old => 0.1, new => 0.1}, baseline => 'old', same_within => 3);
+  my %result = $compare->result('new');
+
+  is($result{'state'}, 'same', 'Equal times settle as the same');
+  ok($result{'low'} > 1 / 1.03 && $result{'high'} < 1.03, 'Their range is within 3%');
+  like($compare->describe('new'), qr/^new and old take the same time, within 3%: new takes between/,
+    'They are described as the same');
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# A comparison that can't settle gives up at max_trials or max_time
+
+{
+  my $compare = run_compare({old => 1, new => 1.002}, {old => 0.1, new => 0.1}, baseline => 'old',
+                            same_within => 0, max_trials => 100);
+  my %result = $compare->result('new');
+
+  is($result{'state'}, 'inconclusive', 'A tiny difference with same_within 0 is inconclusive at max_trials');
+  is($compare->{'trials'}, 100, 'It stopped at max_trials');
+  like($compare->describe('new'), qr/^Undecided after/, 'It is described as undecided');
+
+  $compare = run_compare({old => 1, new => 1.002}, {old => 0.1, new => 0.1}, baseline => 'old',
+                         same_within => 0, max_time => 50);
+  %result = $compare->result('new');
+
+  is($result{'state'}, 'inconclusive', 'It is inconclusive at max_time too');
+  cmp_ok($compare->{'trials'}, '<=', 52, 'It stopped at about max_time');
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# A steady version gets only the trials it needs
+
+{
+  my $compare = run_compare({old => 2.5, new => 2.7}, {old => 0, new => 0.37}, baseline => 'old', same_within => 3);
+
+  is(count($compare, 'old'), 10, 'A version with constant times runs only the minimum number of trials');
+  cmp_ok(count($compare, 'new'), '>', 100, 'The noisy one runs the rest');
+  is(state_of($compare, 'new'), 'different', 'They still settle as different');
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# Paired trials
+
+{
+  my $compare = run_compare({old => 1, new => 0.8}, {old => 0.1, new => 0.1}, baseline => 'old', paired => 1);
+
+  is(state_of($compare, 'new'), 'different', 'Paired trials settle a difference');
+  is(count($compare, 'old'), count($compare, 'new'), 'Paired trials run every version equally');
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# Several versions, each compared with the baseline, and big factors
+
+{
+  my $compare = run_compare({base => 1, fast => 0.3, slow => 2.5, same => 1},
+                            {base => 0.05, fast => 0.05, slow => 0.05, same => 0.05},
+                            baseline => 'base', same_within => 5);
+
+  my %state = map { $_ => state_of($compare, $_) } 'fast', 'slow', 'same';
+  is_deeply(\%state, {fast => 'different', slow => 'different', same => 'same'}, 'Each version settles on its own');
+
+  like($compare->describe('fast'), qr/^fast is 3\.\dx as fast as base \(/, 'A big speedup is a factor');
+  like($compare->describe('slow'), qr/^slow takes 2\.\dx as long as base \(/, 'A big slowdown is a factor');
+
+  my $summary = $compare->summary;
+  is(scalar(() = $summary =~ /\n/g), 4, 'The summary has a line per version and one about confidence');
+
+  my $chart = $compare->chart(width => 40);
+  like($chart, qr/^base \(baseline\) +.*\*.*s\n/m, 'The chart has a bar for the baseline');
+  is(scalar(() = $chart =~ /\n/g), 4, 'The chart has a bar per version');
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# Callbacks and the object interface
+
+{
+  %seed = (old => 1, new => 2);
+
+  my ($updates, @changes) = (0);
+
+  my $compare = Benchmark::Timer::Compare->new(
+    labels    => ['old', 'new'],
+    baseline  => 'old',
+    measure   => 'cpu',
+    skip      => 1,
+    on_update => sub { $updates++ },
+    on_change => sub { push @changes, $_[2] },
+  );
+
+  my %mean = (old => 1, new => 0.5);
+
+  while (defined(my $label = $compare->next_label))
+  {
+    $compare->start($label);
+    run_noisy($label, $mean{$label}, 0.1);
+    $compare->stop($label);
+  }
+
+  is($updates, $compare->{'trials'}, 'on_update is called after every trial');
+  is($changes[-1], 'different', 'on_change reports the final state');
+  is(count($compare, 'old') + count($compare, 'new') + 2, $compare->{'trials'}, 'skip drops the first trials');
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+# Wording
+
+{
+  my @cases = (
+    [0.7, 0.65, 0.75, 'new takes 30% less time than old (25-35%)'],
+    [0.95, 0.94, 0.96, 'new takes 5.0% less time than old (4.0-6.0%)'],
+    [1.12, 1.1, 1.14, 'new takes 12% more time than old (10-14%)'],
+    [0.3, 0.28, 0.32, 'new is 3.3x as fast as old (3.1-3.6x)'],
+    [2.3, 2.2, 2.4, 'new takes 2.3x as long as old (2.2-2.4x)'],
+  );
+
+  foreach my $case (@cases)
+  {
+    my ($ratio, $low, $high, $expected) = @$case;
+    is(Benchmark::Timer::Compare::_difference_sentence('new', 'old', $ratio, $low, $high), $expected, $expected);
+  }
+
+  is(Benchmark::Timer::Compare::_range_sentence('new', 'old', 0.996, 1.008),
+    'new takes between 0.4% less and 0.8% more time than old', 'A range that includes no difference');
+}
+
+done_testing();
