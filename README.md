@@ -24,15 +24,7 @@ print $t->report;
 
 ## Dependencies
 
-To use this module, you need perl 5.8.1 or newer.
-
-The statistical features also need Statistics::PointEstimation. CPAN clients
-list it as a recommended module; with cpanm, add `--with-recommends` to
-install it.
-
-The statistical test runs only if Statistics::PointEstimation is installed,
-and can take a few seconds, depending on how accurate `sleep(1)` is on your
-system.
+To use this module, you need perl 5.8.1 or newer and Statistics::Distributions.
 
 ## Installation
 

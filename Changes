@@ -26,6 +26,18 @@ Revision history for Benchmark-Timer
   - Round times under a millisecond to the nearest microsecond in report(),
     instead of truncating 15us to 14us
   - Fix delta.pl, which called a function that no longer exists
+  - Compute the confidence interval directly with Statistics::Distributions,
+    which is now required, instead of through Statistics::PointEstimation
+    and its dependencies. The statistical features always work now
+  - Time wall time with the monotonic clock where the system has one, so
+    changes to the system time don't distort it
+  - Show times under a microsecond in nanoseconds in report()
+  - Test that the examples in the SYNOPSIS run
+  - Modernize the tests, and drop the statistical test that slept for a
+    second per trial, which t/05_measure_trim.t covers with a scripted clock
+  - Remove announce.sample, a leftover from SourceForge announcements
+  - Rewrite the description in the documentation, and add an ALTERNATIVES
+    section comparing Benchmark, Dumbbench and hyperfine
 
 0.7300  2026-12-07
   - Add a "measure" option: measure => 'cpu' times the CPU used by the

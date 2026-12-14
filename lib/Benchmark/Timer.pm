@@ -5,7 +5,8 @@ use strict;
 use warnings;
 
 use Carp;
-use Time::HiRes qw(gettimeofday tv_interval);
+use Statistics::Distributions;
+use Time::HiRes;
 
 our $VERSION = '0.7300';
 
@@ -21,20 +22,29 @@ use constant RESOLUTION_TICKS => 100;
 #-----------------------------------------------------------------------------------------------------------------------
 
 # A timer is an array, indexed by these fields. reset() describes each one.
-use constant BEFORE     => 0;
-use constant ELAPSED    => 1;
-use constant LASTTAG    => 2;
-use constant TAGS       => 3;
-use constant SKIP       => 4;
-use constant MINIMUM    => 5;
-use constant SKIPCOUNT  => 6;
-use constant CONFIDENCE => 7;
-use constant ERROR      => 8;
-use constant STAT       => 9;
-use constant MEASURE    => 10;
-use constant TRIM       => 11;
-use constant CHECKED    => 12;
-use constant BATCH      => 13;
+use constant {
+  BEFORE     => 0,
+  ELAPSED    => 1,
+  LASTTAG    => 2,
+  TAGS       => 3,
+  SKIP       => 4,
+  MINIMUM    => 5,
+  SKIPCOUNT  => 6,
+  CONFIDENCE => 7,
+  ERROR      => 8,
+  MEASURE    => 9,
+  TRIM       => 10,
+  CHECKED    => 11,
+  BATCH      => 12,
+};
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The wall clock reads CLOCK_MONOTONIC where Time::HiRes has it, since changes to the system time don't affect it
+my $MONOTONIC = eval { my $id = Time::HiRes::CLOCK_MONOTONIC(); Time::HiRes::clock_gettime($id); $id };
+
+# Otherwise it reads the time of day, counted from this second so that a double keeps its microseconds
+my $EPOCH = time;
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -63,7 +73,6 @@ sub reset
   $self->[SKIPCOUNT] = {};      # How many trials of each tag are left to skip, plus one while skipping
   $self->[CONFIDENCE] = undef;  # Confidence percentage, or undef for no statistics
   $self->[ERROR] = undef;       # Allowable error percentage
-  $self->[STAT] = {};           # Statistics::PointEstimation object of each tag
   $self->[MEASURE] = 'wall';    # What to measure: 'wall' or 'cpu'
   $self->[TRIM] = 0;            # Fraction of the trials trimmed from each end
   $self->[CHECKED] = {};        # Tags checked against the clock's resolution
@@ -120,13 +129,6 @@ sub reset
   {
     $self->[CONFIDENCE] = delete $args{'confidence'};
     $self->[ERROR] = delete $args{'error'};
-
-    # Load the statistics modules only when they're needed, since they're optional
-    croak "Could not load the Statistics::PointEstimation module" unless eval { require Statistics::PointEstimation };
-
-    # Statistics::PointEstimation depends on it, so it is there too
-    croak "Could not load the Statistics::Distributions module"
-      if $self->[TRIM] && !eval { require Statistics::Distributions };
   }
 
   carp "skipping unknown arguments" if %args;
@@ -157,7 +159,7 @@ sub start
   }
 
   $self->[SKIPCOUNT]{$tag} = 0;
-  push @{$self->[BEFORE]{$tag}}, $self->[MEASURE] eq 'cpu' ? _cpu_time() : [gettimeofday];
+  push @{$self->[BEFORE]{$tag}}, $self->[MEASURE] eq 'cpu' ? _cpu_time() : _wall_time();
 
   return;
 }
@@ -169,7 +171,7 @@ sub stop
   my $self = shift;
 
   # Read the clock first, so that as little of stop() as possible is timed
-  my $after = $self->[MEASURE] eq 'cpu' ? _cpu_time() : [gettimeofday];
+  my $after = $self->[MEASURE] eq 'cpu' ? _cpu_time() : _wall_time();
 
   my $tag = $self->_tag(shift);
 
@@ -182,18 +184,10 @@ sub stop
 
   croak "timer out of sync" unless defined $before;
 
-  if (defined $self->[CONFIDENCE] && !defined $self->[STAT]{$tag})
-  {
-    $self->[STAT]{$tag} = Statistics::PointEstimation->new;
-    $self->[STAT]{$tag}->set_significance($self->[CONFIDENCE]);
-  }
-
-  my $elapsed = ref $before ? tv_interval($before, $after) : $after - $before;
+  my $elapsed = $after - $before;
   $elapsed /= $self->[BATCH] if $self->[BATCH] > 1;
 
   push @{$self->[ELAPSED]{$tag}}, $elapsed;
-
-  $self->[STAT]{$tag}->add_data($elapsed) if defined $self->[STAT]{$tag};
 
   $self->_check_resolution($tag) if $i + 1 == RESOLUTION_SAMPLES;
 
@@ -210,7 +204,7 @@ sub need_more_samples
   croak "You must set the confidence and error in order to use need_more_samples" unless defined $self->[CONFIDENCE];
 
   # In case this function is called before any trials are run
-  return 1 if !defined $self->[STAT]{$tag} || $self->[STAT]{$tag}->count < $self->[MINIMUM];
+  return 1 if !exists $self->[ELAPSED]{$tag} || @{$self->[ELAPSED]{$tag}} < $self->[MINIMUM];
 
   my ($mean, $delta) = $self->_estimate($tag);
 
@@ -318,7 +312,7 @@ sub _report
 
   $report .= "\n";
 
-  if (defined $self->[STAT]{$tag})
+  if (defined $self->[CONFIDENCE])
   {
     my (undef, $delta) = $self->_estimate($tag);
     $delta = 0 unless defined $delta;
@@ -408,6 +402,27 @@ sub _is_percentage
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# The elapsed real time in seconds, from an arbitrary starting point. The tests replace this sub to script the clock.
+sub _wall_time
+{
+  return _wall_seconds();
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The wall clock itself, kept apart from _wall_time() so that the tests can replace _wall_time() without affecting
+# _clock_resolution()
+sub _wall_seconds
+{
+  return Time::HiRes::clock_gettime($MONOTONIC) if defined $MONOTONIC;
+
+  my ($seconds, $microseconds) = Time::HiRes::gettimeofday();
+
+  return $seconds - $EPOCH + $microseconds / 1_000_000;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 # The CPU time (user and system) used so far by this process and by the child processes it has waited for. The tests
 # replace this sub to script the clock.
 sub _cpu_time
@@ -458,13 +473,12 @@ sub _cpu_seconds
       # A fine clock can move more than one step while it is read, so take the smallest of several steps
       foreach (1 .. 10)
       {
-        my $start = [gettimeofday];
+        my $start = _wall_seconds();
         my $next;
 
-        do { $next = [gettimeofday] }
-          while $next->[0] == $start->[0] && $next->[1] == $start->[1] && time < $deadline;
+        do { $next = _wall_seconds() } while $next == $start && time < $deadline;
 
-        my $this_step = tv_interval($start, $next);
+        my $this_step = $next - $start;
         $step = $this_step if $this_step > 0 && ($step == 0 || $this_step < $step);
       }
     }
@@ -510,18 +524,12 @@ sub _check_resolution
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Returns the mean of the samples for $tag and the half-width of its confidence interval. The half-width is undef if
-# there are too few samples to compute it.
+# Returns the mean (or trimmed mean) of the samples for $tag and the half-width of its confidence interval, from a t
+# distribution. The half-width is undef if there are too few samples to compute it.
 sub _estimate
 {
   my $self = shift;
   my $tag = shift;
-
-  if (!$self->[TRIM])
-  {
-    my $stat = $self->[STAT]{$tag};
-    return ($stat->mean, $stat->delta);
-  }
 
   my ($mean, $standard_error, $df) = _trimmed_stats($self->[ELAPSED]{$tag}, $self->[TRIM]);
 
@@ -569,8 +577,8 @@ sub _trimmed_stats
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Formats a number of seconds sensibly: commified whole seconds from 1000 on, then seconds, milliseconds or
-# microseconds. Time::HiRes has at most microsecond resolution, so nothing finer is used.
+# Formats a number of seconds sensibly: commified whole seconds from 1000 on, then seconds, milliseconds, microseconds
+# or nanoseconds
 sub _timestr
 {
   my $sec = shift;
@@ -579,8 +587,8 @@ sub _timestr
   return _round3($sec) . 's' if $sec >= 1;
   return _round3($sec * 1_000) . 'ms' if $sec >= 0.001;
   return sprintf('%.0fus', $sec * 1_000_000) if $sec >= 0.000001;
+  return sprintf('%.0fns', $sec * 1_000_000_000) if $sec > 0;
 
-  # I'll have whatever real-time OS she's having
   return $sec . 's';
 }
 
@@ -627,69 +635,72 @@ Benchmark::Timer - Benchmarking with statistical confidence
 
 =head1 SYNOPSIS
 
-  # Non-statistical usage
   use Benchmark::Timer;
-  $t = Benchmark::Timer->new(skip => 1);
 
-  for(1 .. 1000) {
-      $t->start('tag');
-      &long_running_operation();
-      $t->stop('tag');
+  # Time some code over 1000 trials, ignoring the first one
+  my $t = Benchmark::Timer->new(skip => 1);
+
+  for (1 .. 1000)
+  {
+    $t->start('tag');
+    long_running_operation();
+    $t->stop('tag');
   }
+
   print $t->report;
 
-  # --------------------------------------------------------------------
-
-  # Statistical usage
-  use Benchmark::Timer;
+  # Run trials until the mean is within 2% of the true mean, with 97.5%
+  # confidence
   $t = Benchmark::Timer->new(skip => 1, confidence => 97.5, error => 2);
 
-  while($t->need_more_samples('tag')) {
-      $t->start('tag');
-      &long_running_operation();
-      $t->stop('tag');
+  while ($t->need_more_samples('tag'))
+  {
+    $t->start('tag');
+    long_running_operation();
+    $t->stop('tag');
   }
+
   print $t->report;
 
-  # --------------------------------------------------------------------
-
-  # Comparing two programs on a busy machine: measure CPU time (including
+  # Compare two programs on a busy machine: measure CPU time (including
   # child processes), ignore the slowest and fastest 10% of the trials,
-  # and alternate the trials until both averages are known well enough
-  use Benchmark::Timer;
-  $t = Benchmark::Timer->new(measure => 'cpu', trim => 0.1,
-    minimum => 10, confidence => 95, error => 2);
+  # and alternate the trials until both means are known well enough
+  $t = Benchmark::Timer->new(measure => 'cpu', trim => 0.1, minimum => 10,
+                             confidence => 95, error => 2);
 
-  while($t->any_need_more_samples('old', 'new')) {
-      foreach my $tag ('old', 'new') {
-          $t->start($tag);
-          system "./$tag-program";
-          $t->stop($tag);
-      }
+  while ($t->any_need_more_samples('old', 'new'))
+  {
+    foreach my $tag ('old', 'new')
+    {
+      $t->start($tag);
+      system "./$tag-program";
+      $t->stop($tag);
+    }
   }
-  print $t->reports;
+
+  print scalar $t->reports;
 
 =head1 DESCRIPTION
 
-The Benchmark::Timer class allows you to time portions of code
-conveniently, as well as benchmark code by allowing timings of repeated
-trials. It is perfect for when you need more precise information about the
-running time of portions of your code than the Benchmark module will give
-you, but don't want to go all out and profile your code.
+Benchmark::Timer times parts of a program. Wrap the code you want to time in
+C<start()> and C<stop()> calls, with a tag naming it, and ask for a report.
+Each start/stop pair is one trial, and a report gives the number of trials,
+their total and their mean.
 
-The methodology is simple; create a Benchmark::Timer object, and wrap portions
-of code that you want to benchmark with C<start()> and C<stop()> method calls.
-You can supply a tag to those methods if you plan to time multiple portions of
-code.  If you provide error and confidence values, you can also use
-C<need_more_samples()> to determine, statistically, whether you need to
-collect more data.
+Because you place the calls yourself, you can time code where it runs, in
+the middle of a real program and with its real data, rather than handing a
+code reference to a benchmarking function. You can time several tags at
+once, nest them, and alternate their trials, so that anything that changes
+during the run, like the machine's load or CPU speed, affects them all
+alike.
 
-After you have run your code, you can obtain information about the running
-time by calling the C<results()> method, or get a descriptive benchmark report
-by calling C<report()>.  If you run your code over multiple trials, the
-average time is reported.  This is wonderful for benchmarking time-critical
-portions of code in a rigorous way. You can also optionally choose to skip any
-number of initial trials to cut down on initial case irregularities.
+Give C<new()> a confidence and an error, and C<need_more_samples()> tells
+you when you have run enough trials for the mean to be that accurate, using
+a t distribution. Other options skip the first trials while caches warm up,
+measure CPU time instead of wall time, drop outliers with a trimmed mean,
+and divide by the number of runs when each trial runs the code several
+times. The module warns if the trials are too short for the clock to time
+well.
 
 =head1 METHODS
 
@@ -749,8 +760,8 @@ match. Benchmark::Timer warns when the trials are too short for the clock.
 
 =item measure
 
-What to measure: C<'wall'> (the default) for elapsed real time, from
-L<Time::HiRes>, or C<'cpu'> for the CPU time (user plus system) used by this
+What to measure: C<'wall'> (the default) for elapsed real time, or
+C<'cpu'> for the CPU time (user plus system) used by this
 process and by the child processes it has waited for, from Perl's C<times>.
 
 CPU time is not affected by other programs competing for the machine or by
@@ -761,6 +772,10 @@ should take much longer than that: if the thing you are timing is quick,
 run it many times per trial and set batch_size. A child's CPU time is counted only once
 the child has been waited for (as C<system> and backticks do). Perl on
 Windows doesn't report the CPU time of child processes.
+
+Wall time comes from the system's monotonic clock where L<Time::HiRes>
+supports one, so that changes to the system time, such as those made by NTP,
+don't distort it.
 
 =item trim
 
@@ -841,7 +856,7 @@ undef if the tag has no finished trials.
 
 In a scalar context, returns a string containing a simple report on the
 collected timings for all tags. The report is a concatenation of the
-individual tag reports, in the original tag order. In an list context, returns
+individual tag reports, in the original tag order. In list context, returns
 a hash keyed by tag and containing reports for each tag. The return value is
 actually an array, so that the original tag order is preserved if you assign
 to an array instead of a hash. C<reports()> will complain (via a warning) if a
@@ -919,8 +934,47 @@ Versions up to 0.5 are distributed under the same terms as Perl.
 Maintenance of this module is now being done by David Coppit
 E<lt>david@coppit.orgE<gt>.
 
+=head1 ALTERNATIVES
+
+=over 4
+
+=item L<Benchmark>
+
+Comes with perl. C<timethese()> and C<cmpthese()> run code references a fixed
+number of times, or for a given CPU time, and compare their rates. It has no
+error estimate, and it times whole code references rather than parts of a
+running program. Use it for quick comparisons of small snippets.
+
+=item L<Dumbbench>
+
+Runs code references, Perl code strings or external commands until the
+result reaches a target precision, rejects outliers by their distance from
+the median, and subtracts the overhead of an empty run. It measures wall
+time only, and runs each benchmark in turn rather than alternating them. It
+is the closest match on CPAN, and a good choice for benchmarking separate
+snippets or commands rigorously.
+
+=item hyperfine
+
+A command line tool, not a Perl module, that times shell commands with
+warmup runs, outlier warnings, and wall, user and system times. It is the
+usual choice today for comparing whole programs, if you don't need the
+comparisons alternated or to stop at a given confidence.
+
+=item L<Time::HiRes>
+
+What you get without a module: read C<Time::HiRes::time()> or
+C<clock_gettime()> before and after, and subtract. Enough for timing one
+thing once.
+
+=back
+
+Benchmark::Timer remains useful when you want to time code in place, in a
+running program, when you want the trials of several tags alternated, or
+when you want CPU time including child processes.
+
 =head1 SEE ALSO
 
-L<Benchmark>, L<Time::HiRes>, L<Time::Stopwatch>, L<Statistics::Descriptive>
+L<Benchmark>, L<Dumbbench>, L<Time::HiRes>, L<Statistics::Descriptive>
 
 =cut
