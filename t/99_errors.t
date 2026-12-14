@@ -11,7 +11,7 @@
 # ========================================================================
 
 use strict;
-use Test::More tests => 6;
+use Test::More;
 use Benchmark::Timer;
 
 # ------------------------------------------------------------------------
@@ -56,6 +56,33 @@ eval { my $t = Benchmark::Timer->new( skip => -1 ) };
 # 5
 like($@, qr/argument skip/, 'Argument skip 3');
 
+eval { my $t = Benchmark::Timer->new( skip => '' ) };
+like($@, qr/argument skip/, 'Argument skip empty');
+
+# ------------------------------------------------------------------------
+# Check that bad or unpaired confidence and error arguments are fatal,
+# rather than leaving need_more_samples() asking for samples forever
+
+foreach my $bad (undef, '', 'x', 0, 100, 150) {
+    foreach my $name ('confidence', 'error') {
+        eval { Benchmark::Timer->new(confidence => 95, error => 2, $name => $bad) };
+        like($@, qr/argument $name/,
+          "Bad $name " . (defined $bad ? "'$bad'" : 'undef'));
+    }
+}
+
+eval { Benchmark::Timer->new(confidence => 95) };
+like($@, qr/both confidence and error/, 'Confidence without error');
+
+eval {
+    my $t = Benchmark::Timer->new;
+    $t->start('tag');
+    $t->stop('tag');
+    $t->need_more_samples('tag');
+};
+like($@, qr/must set the confidence and error/,
+  'need_more_samples() without confidence and error');
+
 # ------------------------------------------------------------------------
 # Check warning on unrecognized arguments
 
@@ -69,6 +96,8 @@ undef $last_warning;
     # 6
     like($last_warning, qr/skipping unknown/, 'Invalid argument');
 }
+
+done_testing();
 
 
 # ========================================================================

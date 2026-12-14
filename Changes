@@ -10,6 +10,21 @@ Revision history for Benchmark-Timer
   - Restyle the code: 120-column lines, two-space indents, separator comments,
     early returns, every object field set in reset(), and start() no longer
     returns a meaningless value
+  - Fix reports() and results() in list context dropping the value of a tag
+    with no finished trials, which paired every later tag with the wrong
+    value, and reports() in scalar context warning about an uninitialized
+    value for such a tag. The warning now says the tag has no finished
+    trials instead of calling it still running
+  - Fix a tag named "0" being treated as no tag
+  - Bad confidence and error values, or only one of them, are now fatal like
+    the other arguments, instead of being ignored with a warning
+  - need_more_samples() croaks when the timer has no confidence and error,
+    instead of warning and asking for more samples forever
+  - Fix skip and minimum accepting an empty string, and a typo in the
+    minimum error message
+  - Round times under a millisecond to the nearest microsecond in report(),
+    instead of truncating 15us to 14us
+  - Fix delta.pl, which called a function that no longer exists
 
 0.7300  2026-12-07
   - Add a "measure" option: measure => 'cpu' times the CPU used by the

@@ -71,8 +71,7 @@ sub reset
 
   if (exists $args{'skip'})
   {
-    croak "argument skip must be a non-negative integer"
-      unless defined $args{'skip'} && $args{'skip'} !~ /\D/ && int $args{'skip'} == $args{'skip'};
+    croak "argument skip must be a non-negative integer" unless defined $args{'skip'} && $args{'skip'} =~ /^\d+$/;
 
     $self->[SKIP] = delete $args{'skip'};
   }
@@ -80,8 +79,8 @@ sub reset
   if (exists $args{'minimum'})
   {
     croak "argument minimum must be a non-negative integer"
-      unless defined $args{'minimum'} && $args{'minimum'} !~ /\D/ && int $args{'minimum'} == $args{'minimum'};
-    croak "argument minimum must greater than or equal to skip" unless $args{'minimum'} >= $self->[SKIP];
+      unless defined $args{'minimum'} && $args{'minimum'} =~ /^\d+$/;
+    croak "argument minimum must be greater than or equal to skip" unless $args{'minimum'} >= $self->[SKIP];
 
     $self->[MINIMUM] = delete $args{'minimum'};
   }
@@ -110,14 +109,15 @@ sub reset
     $self->[TRIM] = delete $args{'trim'};
   }
 
-  my $confidence_is_valid = _is_percentage($args{'confidence'});
-  my $error_is_valid = _is_percentage($args{'error'});
-
-  if ($confidence_is_valid != $error_is_valid)
+  foreach my $name ('confidence', 'error')
   {
-    carp "you must specify both confidence and error";
+    croak "argument $name must be a number greater than 0 and less than 100"
+      if exists $args{$name} && !_is_percentage($args{$name});
   }
-  elsif ($confidence_is_valid)
+
+  croak "you must specify both confidence and error" if exists $args{'confidence'} != exists $args{'error'};
+
+  if (exists $args{'confidence'})
   {
     $self->[CONFIDENCE] = delete $args{'confidence'};
     $self->[ERROR] = delete $args{'error'};
@@ -141,7 +141,7 @@ sub reset
 sub start
 {
   my $self = shift;
-  my $tag = shift || $self->[LASTTAG] || '_default';
+  my $tag = $self->_tag(shift);
 
   $self->[LASTTAG] = $tag;
 
@@ -172,7 +172,7 @@ sub stop
   # Read the clock first, so that as little of stop() as possible is timed
   my $after = $self->[MEASURE] eq 'cpu' ? _cpu_time() : [gettimeofday];
 
-  my $tag = shift || $self->[LASTTAG] || '_default';
+  my $tag = $self->_tag(shift);
 
   croak "must call \$t->start(\$tag) before \$t->stop(\$tag)" unless exists $self->[SKIPCOUNT]{$tag};
 
@@ -206,9 +206,9 @@ sub stop
 sub need_more_samples
 {
   my $self = shift;
-  my $tag = shift || $self->[LASTTAG] || '_default';
+  my $tag = $self->_tag(shift);
 
-  carp "You must set the confidence and error in order to use need_more_samples" unless defined $self->[CONFIDENCE];
+  croak "You must set the confidence and error in order to use need_more_samples" unless defined $self->[CONFIDENCE];
 
   # In case this function is called before any trials are run
   return 1 if !defined $self->[STAT]{$tag} || $self->[STAT]{$tag}->count < $self->[MINIMUM];
@@ -248,12 +248,12 @@ sub any_need_more_samples
 sub report
 {
   my $self = shift;
-  my $tag = shift || $self->[LASTTAG] || '_default';
+  my $tag = $self->_tag(shift);
 
   if (!exists $self->[ELAPSED]{$tag})
   {
-    carp "tag $tag still running";
-    return;
+    carp "tag $tag has no finished trials";
+    return undef;  ## no critic (ProhibitExplicitReturnUndef)
   }
 
   return $self->_report($tag);
@@ -282,7 +282,8 @@ sub reports
 
   foreach my $tag (@{$self->[TAGS]})
   {
-    $report .= $self->report($tag);
+    my $tag_report = $self->report($tag);
+    $report .= $tag_report if defined $tag_report;
   }
 
   return $report;
@@ -294,9 +295,6 @@ sub _report
 {
   my $self = shift;
   my $tag = shift;
-
-  return "Tag $tag is still running or has not completed its skipped runs, skipping\n"
-    unless exists $self->[ELAPSED]{$tag};
 
   $self->_check_resolution($tag);
 
@@ -337,12 +335,12 @@ sub _report
 sub result
 {
   my $self = shift;
-  my $tag = shift || $self->[LASTTAG] || '_default';
+  my $tag = $self->_tag(shift);
 
   if (!exists $self->[ELAPSED]{$tag})
   {
-    carp "tag $tag still running";
-    return;
+    carp "tag $tag has no finished trials";
+    return undef;  ## no critic (ProhibitExplicitReturnUndef)
   }
 
   return (_trimmed_stats($self->[ELAPSED]{$tag}, $self->[TRIM]))[0];
@@ -374,7 +372,7 @@ sub data
 
   my @results;
 
-  if ($tag)
+  if (defined $tag && $tag ne '')
   {
     @results = @{$self->[ELAPSED]{$tag}} if exists $self->[ELAPSED]{$tag};
   }
@@ -384,6 +382,19 @@ sub data
   }
 
   return wantarray ? @results : \@results;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The tag to use for a method called with $tag: $tag itself, or else the tag of the last start(), or else '_default'
+sub _tag
+{
+  my $self = shift;
+  my $tag = shift;
+
+  return $tag if defined $tag && $tag ne '';
+  return $self->[LASTTAG] if defined $self->[LASTTAG];
+  return '_default';
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -568,7 +579,7 @@ sub _timestr
   return _commify(int $sec) . 's' if $sec >= 1_000;
   return _round3($sec) . 's' if $sec >= 1;
   return _round3($sec * 1_000) . 'ms' if $sec >= 0.001;
-  return sprintf('%dus', $sec * 1_000_000) if $sec >= 0.000001;
+  return sprintf('%.0fus', $sec * 1_000_000) if $sec >= 0.000001;
 
   # I'll have whatever real-time OS she's having
   return $sec . 's';
@@ -807,7 +818,7 @@ elapsed time divided by batch_size.
 Compute the estimated error in the average of the data collected thus far, and
 return true if that error exceeds the user-specified error. If a $tag is
 supplied, it must correspond to one given to a previously called C<start()>
-call. 
+call. It croaks if the timer was created without confidence and error.
 
 This routine assumes that the data are normally distributed. If they have
 outliers, consider the trim option of the constructor.
@@ -824,8 +835,8 @@ started so far, and returns true if there are none.
 Returns a string containing a simple report on the collected timings for $tag.
 This report contains the number of trials run, the total time taken, and, if
 more than one trial was run, the average time needed to run one trial and
-error information.  C<report()> will complain (via a warning) if a tag is
-still active.
+error information.  C<report()> will complain (via a warning) and return
+undef if the tag has no finished trials.
 
 =item $t->reports;
 
@@ -835,14 +846,15 @@ individual tag reports, in the original tag order. In an list context, returns
 a hash keyed by tag and containing reports for each tag. The return value is
 actually an array, so that the original tag order is preserved if you assign
 to an array instead of a hash. C<reports()> will complain (via a warning) if a
-tag is still active.
+tag has no finished trials, and leave it out of the string or give it an undef
+report in the list.
 
 =item $t->result($tag);
 
 Return the time it took for $tag to elapse, or the mean time it took for $tag
 to elapse once, if $tag was used to time code more than once. With the trim
 option, the mean is the trimmed mean. C<result()> will
-complain (via a warning) if a tag is still active.
+complain (via a warning) and return undef if the tag has no finished trials.
 
 =item $t->results;
 
@@ -850,7 +862,8 @@ Returns the timing data as a hash keyed on tags where each value is
 the time it took to run that code, or the average time it took,
 if that code ran more than once. In scalar context it returns a reference
 to that hash. The return value is actually an array, so that the original
-tag order is preserved if you assign to an array instead of a hash.
+tag order is preserved if you assign to an array instead of a hash. A tag
+with no finished trials has an undef value.
 
 =item $t->data($tag), $t->data;
 
